@@ -7,30 +7,47 @@ github      : https://github.com/erdogant/pixmotion
 Licence     : See licences
 
 """
-# from . import utils
-
-from tqdm import tqdm
-import datazets as dz
+import argparse
+import gc
 import os
+import secrets
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import datazets as dz
 import requests
+from PIL import Image
+
+from pixmotion import utils
 
 import logging
 logger = logging.getLogger(__name__)
-# if not logger.hasHandlers(): logging.basicConfig(level=logging.INFO, format='[{asctime}] [{name}] [{levelname}] {message}', style='{', datefmt='%d-%m-%Y %H:%M:%S')
 
 # %%
 class pixmotion():
-    """pixmotion."""
+    """Create and edit images, and make short videos, with a model you can switch."""
 
-    def __init__(self, method='xgboost'):
+    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None):
         """Initialize pixmotion with user-defined parameters.
+
+        The weights are loaded on the first call and stay loaded for later calls. Using another model replaces it.
 
         Parameters
         ----------
-        method : str, default='xgboost'
-            Method selection:
-            - xgboost
-            - catboost
+        model : str, default='qwen-2.1'
+            Model for images: a name from pixmotion().models(), a Hugging Face id, or a local folder in diffusers format.
+        video_model : str, default='wan2.2-5b'
+            Model for videos.
+        memory : str, default='auto'
+            How to use the GPU memory:
+            - 'full': everything on the GPU
+            - 'offload': one part on the GPU at a time
+            - '4bit': offload plus 4-bit weights (slight quality loss)
+            - 'auto': choose from the GPU memory and the model size
+        model_dir : str, default=None
+            Directory for the models. It is searched recursively, and a complete model that is already there is used
+            without downloading. Other models are downloaded into it. None uses the Hugging Face cache.
 
         Returns
         -------
@@ -39,22 +56,379 @@ class pixmotion():
         Examples
         --------
         >>> from pixmotion import pixmotion
-        >>> model = pixmotion()
-        >>> pixmotion.plot()
-        >>>
+        >>> model = pixmotion(model='flux2-klein-4b', model_dir='D:/models')
+        >>> fox = model.text2image('A red fox in the snow', seed=42)[0]
+        >>> night = model.text_image2image('Make it night time', fox)[0]
+        >>> model.plot()
+        >>> model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 
         References
         ----------
             * https://erdogant.github.io/pixmotion
-            * https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.goodness_of_fit.html
 
         """
-        self.method=method
+        if memory not in utils.MEMORY_MODES:
+            raise ValueError(f"memory must be one of {utils.MEMORY_MODES}, got {memory!r}")
+        self.model = model
+        self.video_model = video_model
+        self.memory = memory
+        self.model_dir = None if model_dir is None else Path(model_dir).expanduser()
+        self.results = None
+        self.pipe = None
+        self._key = None
+        self._filter = None
 
-    def plot(self):
-        logger.info(f'Make plot implementation for {self.method}')
+    def text2image(self, prompt, width=1024, height=1024, steps=None, seed=None, n=1, model=None, memory=None, **options):
+        """Create images from a text prompt.
 
-    def import_example(self, data='titanic', url=None, sep=','):
+        Parameters
+        ----------
+        prompt : str
+            Description of the image.
+        width, height : int
+            Size in pixels, rounded down to a multiple of 32.
+        steps : int
+            None uses the model's recommended number.
+        seed : int
+            Use the same number again to repeat a result.
+        n : int
+            Number of images.
+        model, memory : str
+            Use another model or memory mode for this call.
+        options :
+            Extra arguments for the diffusers pipeline, such as guidance_scale=3.5.
+
+        Returns
+        -------
+        list of PIL images.
+
+        """
+        model = model or self.model
+        pipe = self.load(model, memory)
+        width, height = width // 32 * 32, height // 32 * 32
+        options = {"width": width, "height": height, "num_images_per_prompt": n, **options}
+        self.results = self._run(pipe, model, prompt, steps, seed, options).images
+        return self.results
+
+    def text_image2image(self, prompt, images, resolution=1024, steps=None, seed=None, n=1, model=None, memory=None, **options):
+        """Edit or combine images with a text prompt.
+
+        Parameters
+        ----------
+        prompt : str
+            The change to make.
+        images : str, PIL image or list
+            One path or image, or a list if the model supports several.
+        resolution : int
+            The output has about resolution x resolution pixels. Its shape follows the last image in the list.
+        steps, seed, n, model, memory :
+            See text2image.
+        options :
+            Extra arguments for the diffusers pipeline. Models that repaint an image, such as sdxl, take
+            strength=0.0 (keep it) to 1.0 (ignore it).
+
+        Returns
+        -------
+        list of PIL images.
+
+        """
+        if isinstance(images, (str, Path, Image.Image)):
+            images = [images]
+        if not images:
+            raise ValueError("Give at least one image")
+        model = model or self.model
+        pipe = self.load(model, memory, with_image=True)
+        accepted = utils.parameters(type(pipe))
+        is_qwen21 = "output_resolution" in accepted
+        images = [utils.open_image(image, keep_alpha=is_qwen21) for image in images]
+
+        if is_qwen21:  # works out the size itself
+            options = {"image": images, "output_resolution": resolution, **options}
+        else:
+            width, height = utils.size_like(images[-1], resolution * resolution)
+            if "strength" in accepted:  # starts from the image itself, so it must have the output size
+                if len(images) > 1:
+                    raise ValueError(f"{model} takes one input image, got {len(images)}")
+                images = images[0].resize((width, height), Image.Resampling.LANCZOS)
+            size = {k: v for k, v in (("width", width), ("height", height)) if k in accepted}
+            options = {"image": images, **size, **options}
+        self.results = self._run(pipe, model, prompt, steps, seed, {"num_images_per_prompt": n, **options}).images
+        return self.results
+
+    def text2video(self, prompt, width=None, height=None, seconds=5, steps=None, seed=None, model=None, memory=None, **options):
+        """Create a short video from a text prompt.
+
+        Parameters
+        ----------
+        prompt : str
+            Description of the video.
+        width, height : int
+            None uses the model's own size. A smaller size is faster and needs less memory.
+        seconds : float
+            These models are made for clips of about 5 seconds.
+        steps, seed, model, memory, options :
+            See text2image.
+
+        Returns
+        -------
+        Video. Use .save('name.mp4').
+
+        """
+        model = model or self.video_model
+        pipe = self.load(model, memory, video=True)
+        default = utils.preset(model).get("size", (832, 480))
+        width, height = (width or default[0]) // 32 * 32, (height or default[1]) // 32 * 32
+        return self._video(pipe, model, prompt, width, height, seconds, steps, seed, options)
+
+    def text_image2video(self, prompt, image, resolution=None, seconds=5, steps=None, seed=None, model=None, memory=None, **options):
+        """Bring an image to life with a text prompt.
+
+        Parameters
+        ----------
+        prompt : str
+            What should happen in the video.
+        image : str or PIL image
+            The first frame. The video keeps its shape.
+        resolution : int
+            The frames have about resolution x resolution pixels. None uses the model's own size.
+        seconds, steps, seed, model, memory, options :
+            See text2video.
+
+        Returns
+        -------
+        Video. Use .save('name.mp4').
+
+        """
+        model = model or self.video_model
+        pipe = self.load(model, memory, with_image=True, video=True)
+        image = utils.open_image(image, keep_alpha=False)
+        default = utils.preset(model).get("size", (832, 480))
+        width, height = utils.size_like(image, resolution * resolution if resolution else default[0] * default[1])
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+        return self._video(pipe, model, prompt, width, height, seconds, steps, seed, {"image": image, **options})
+
+    def cartoonize(self, image, style='cartoon', strength=0.5, guidance=7.0, steps=None, seed=None, keep_size=False, memory=None):
+        """Redraw a picture as a cartoon.
+
+        The input and every result go through a content filter.
+
+        Parameters
+        ----------
+        image : str or PIL image
+            The picture.
+        style : str
+            'cartoon', 'anime', 'comic', '3d', 'storybook', or 'all' for one of each.
+        strength : float
+            0.35 to 0.65. Lower stays closer to the picture, higher is more cartoon-like.
+        guidance : float
+            How strictly to follow the style.
+        steps, seed, memory :
+            See text2image.
+        keep_size : bool
+            Resize the results back to the size of the picture.
+
+        Returns
+        -------
+        list of PIL images. The style and seed of each are in image.info. Blocked results are left out, and
+        BlockedImage is raised if the picture itself or every result is blocked.
+
+        """
+        if style != 'all' and style not in utils.STYLES:
+            raise ValueError(f"style must be one of {', '.join(utils.STYLES)} or all, got {style!r}")
+        if not utils.MIN_STRENGTH <= strength <= utils.MAX_STRENGTH:
+            raise ValueError(f"strength must be between {utils.MIN_STRENGTH} and {utils.MAX_STRENGTH}, got {strength}")
+        original = utils.open_image(image, keep_alpha=False)
+        image = original.resize(utils.size_like(original, 1024 * 1024), Image.Resampling.LANCZOS)
+        if self._filter is None:
+            self._filter = utils.load_filter(self.model_dir)
+        utils.check_image(image, self._filter, "input picture")
+
+        pipe = self.load(utils.CARTOON_MODEL, memory, with_image=True)
+        if seed is None:
+            seed = secrets.randbits(32)
+        options = {"image": image, "strength": strength, "guidance_scale": guidance, "negative_prompt": utils.NEGATIVE}
+        results = []
+        for name in (utils.STYLES if style == 'all' else [style]):
+            logger.info(f"Drawing style '{name}' (seed {seed}, strength {strength})")
+            prompt = f"{utils.STYLES[name]}, {utils.KEEP}"
+            result = self._run(pipe, utils.CARTOON_MODEL, prompt, steps, seed, options).images[0]
+            try:
+                utils.check_image(result, self._filter, f"'{name}' result")
+            except utils.BlockedImage as error:
+                logger.warning(error)
+                continue
+            if keep_size:
+                result = result.resize(original.size, Image.Resampling.LANCZOS)
+            result.info.update(style=name, seed=seed)
+            results.append(result)
+        if not results:
+            raise utils.BlockedImage("Every result was blocked by the content filter.")
+        self.results = results
+        return self.results
+
+    def load(self, model=None, memory=None, with_image=False, video=False):
+        """Load a model and keep it for later calls. Loading another one replaces it.
+
+        Parameters
+        ----------
+        model, memory : str
+            None uses the choice made at initialization.
+        with_image : bool
+            Load it for image input.
+        video : bool
+            Load a video model.
+
+        Returns
+        -------
+        The diffusers pipeline.
+
+        """
+        model = model or (self.video_model if video else self.model)
+        memory = memory or self.memory
+        if memory not in utils.MEMORY_MODES:
+            raise ValueError(f"memory must be one of {utils.MEMORY_MODES}, got {memory!r}")
+        key = (model, memory, with_image, video)
+        if self._key == key:
+            return self.pipe
+        preset = utils.preset(model)
+        repo = preset["repo"]
+        gpu = utils.gpu_gb()
+        if gpu is None:
+            raise RuntimeError(
+                "No CUDA GPU found. Check that you have an NVIDIA GPU and a CUDA build of "
+                "PyTorch: python -c \"import torch; print(torch.__version__, torch.cuda.is_available())\""
+            )
+
+        import torch
+        from diffusers import DiffusionPipeline
+
+        source, load_options = self._locate(repo, preset.get("load", {}))
+        cache = {k: v for k, v in load_options.items() if k == "cache_dir"}
+        try:
+            config = DiffusionPipeline.load_config(source, **cache)
+        except OSError as error:
+            raise RuntimeError(
+                f"Could not read {source} as a diffusers model. If it needs a login, accept its terms on "
+                f"https://huggingface.co/{repo} and run: hf auth login\n{error}"
+            ) from error
+        cls = utils.pipeline_class(repo, config, with_image, video)
+        if self.pipe is not None and type(self.pipe) is cls and self._key[:2] == (model, memory):
+            self._key = key  # one class does both tasks, so the loaded model fits
+            return self.pipe
+        self.unload()
+
+        weights_dtype = getattr(torch, preset.get("dtype", "bfloat16"))
+        dtype = weights_dtype
+        if "AutoencoderKLWan" in config.get("vae", ()):  # this one needs full precision
+            dtype = {"default": weights_dtype, "vae": torch.float32}
+
+        def load(**kwargs):
+            return cls.from_pretrained(source, dtype=dtype, **load_options, **kwargs)
+
+        mode, pipe = memory, None
+        if mode == "auto":
+            if "total" in preset:
+                total, largest = preset["total"], preset["largest"]
+            else:  # unknown size: load into normal memory and measure
+                pipe = load()
+                parts = [
+                    sum(p.numel() * p.element_size() for p in part.parameters()) / 1e9
+                    for part in pipe.components.values()
+                    if isinstance(part, torch.nn.Module)
+                ]
+                total, largest = sum(parts), max(parts)
+            mode = utils.best_mode(gpu, total, largest, preset.get("working", utils.WORKING_GB))
+            if mode is None:
+                logger.warning(f"{model} is probably too large for this GPU. Run 'pixmotion models' for others.")
+                mode = "4bit"
+            logger.info(f"{model}: {total:.0f} GB of weights, {gpu:.0f} GB GPU, memory mode: {mode}")
+
+        if mode == "4bit":
+            pipe = None  # drop the copy that was only measured
+            gc.collect()
+            pipe = load(quantization_config=utils.quantization(config, weights_dtype))
+        elif pipe is None:
+            pipe = load()
+
+        if preset.get("scheduler") == "dpm++ karras":
+            from diffusers import DPMSolverMultistepScheduler
+
+            pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config, use_karras_sigmas=True)
+        pipe.set_progress_bar_config(disable=disable_tqdm())
+        if mode == "full":
+            pipe.to("cuda")
+        else:
+            pipe.enable_model_cpu_offload()
+            if hasattr(getattr(pipe, "vae", None), "enable_tiling"):
+                pipe.vae.enable_tiling()  # decode in tiles to limit the memory peak
+        self.pipe, self._key = pipe, key
+        return pipe
+
+    def unload(self):
+        """Free the memory of the loaded model."""
+        self.pipe, self._key = None, None
+        gc.collect()
+        if utils.gpu_gb() is not None:
+            import torch
+
+            torch.cuda.empty_cache()
+
+    def models(self):
+        """List the models, how each one fits on this GPU, and which ones are in model_dir."""
+        gpu = utils.gpu_gb()
+        folders = self._folders()
+        if gpu:
+            import torch
+
+            print(f"GPU: {torch.cuda.get_device_name(0)}, {gpu:.0f} GB\n")
+        else:
+            print("GPU: none found\n")
+        for title, video in (("Image models", False), ("Video models", True)):
+            found_title = f"{'on disk':<9}" if self.model_dir else ""
+            print(f"{title:<16}{'download':<10}{found_title}{'this GPU':<11}notes")
+            for name, m in utils.MODELS.items():
+                if m.get("video", False) != video:
+                    continue
+                mode = utils.best_mode(gpu, m["total"], m["largest"], m.get("working", utils.WORKING_GB)) if gpu else "-"
+                size = f"{m.get('download', m['total']):.0f} GB"
+                found = ""
+                if self.model_dir:
+                    path, _ = utils.find_model(m["repo"], folders, m.get("load", {}).get("variant"))
+                    found = f"{'yes' if path else 'no':<9}"
+                print(f"{name:<16}{size:<10}{found}{mode or 'too large':<11}{m['note']}")
+            print()
+        print("You can also use the Hugging Face id of another diffusers model.")
+
+    def plot(self, figsize=None):
+        """Show the last images, or up to 8 frames of the last video.
+
+        Returns
+        -------
+        fig, axes, or None if there are no results yet.
+
+        """
+        if not self.results:
+            logger.warning("Nothing to plot yet. Create an image or video first.")
+            return None
+        import matplotlib.pyplot as plt
+
+        images = self.results
+        if isinstance(images, utils.Video):
+            images = images.frames[::-(-len(images.frames) // 8)]
+        columns = min(4, len(images))
+        rows = -(-len(images) // columns)
+        fig, axes = plt.subplots(rows, columns, figsize=figsize or (4 * columns, 4 * rows), squeeze=False)
+        for ax in axes.flat:
+            ax.axis("off")
+        for ax, image in zip(axes.flat, images):
+            ax.imshow(image)
+            if "style" in image.info:
+                ax.set_title(image.info["style"])
+        fig.tight_layout()
+        plt.show()
+        return fig, axes
+
+    def import_example(self, data='flowers', url=None, sep=','):
         """Import example dataset from github source.
 
         Import one of the few datasets from github source or specify your own download url link.
@@ -62,14 +436,13 @@ class pixmotion():
         Parameters
         ----------
         data : str
-            Name of datasets: 'sprinkler', 'titanic', 'student', 'fifa', 'cancer', 'waterpump', 'retail'
+            Name of datasets: 'flowers' and 'scenes' return the paths of image files.
         url : str
             url link to to dataset.
 
         Returns
         -------
-        pd.DataFrame()
-            Dataset containing mixed features.
+        list of image paths, or a pd.DataFrame() for datasets with mixed features.
 
         References
         ----------
@@ -77,6 +450,50 @@ class pixmotion():
 
         """
         return dz.get(data=data, url=url, sep=sep)
+
+    def _folders(self):
+        """The folders in model_dir, or an empty list."""
+        return utils.list_folders(self.model_dir) if self.model_dir else []
+
+    def _locate(self, repo, load_options):
+        """Use a complete copy in model_dir, or else download into it. Returns the source and the load options."""
+        load_options = dict(load_options)
+        if self.model_dir is None or Path(repo).exists():
+            return repo, load_options
+        folders = self._folders()
+        found, variant = utils.find_model(repo, folders, load_options.get("variant"))
+        if found:
+            logger.info(f"Using {repo} from {found}")
+            load_options.pop("variant", None)
+            if variant:
+                load_options["variant"] = variant
+            return str(found), load_options
+        load_options["cache_dir"] = str(utils.download_dir(repo, self.model_dir, folders))
+        logger.info(f"{repo} is not complete in {self.model_dir}. Downloading what is missing to {load_options['cache_dir']}")
+        return repo, load_options
+
+    def _run(self, pipe, model, prompt, steps, seed, options):
+        import torch
+
+        preset = utils.preset(model)
+        accepted = utils.parameters(type(pipe))
+        unknown = set(options) - set(accepted)
+        if unknown:
+            raise ValueError(f"{type(pipe).__name__} has no option {', '.join(sorted(unknown))}")
+        kwargs = {**preset.get("options", {}), **options}
+        steps = steps or preset.get("steps")
+        if steps:  # otherwise the pipeline's own default
+            kwargs["num_inference_steps"] = steps
+        if seed is not None:
+            kwargs["generator"] = torch.Generator("cpu").manual_seed(seed)
+        return pipe(prompt=prompt, **kwargs)
+
+    def _video(self, pipe, model, prompt, width, height, seconds, steps, seed, options):
+        fps = utils.preset(model).get("fps", 24)
+        frames = max(1, round(seconds * fps / 8)) * 8 + 1  # video models need a multiple of 4 or 8, plus 1
+        options = {"width": width, "height": height, "num_frames": frames, "output_type": "pil", **options}
+        self.results = utils.Video(self._run(pipe, model, prompt, steps, seed, options).frames[0], fps)
+        return self.results
 
 # %% Verbosity
 def get_logger():
@@ -121,5 +538,101 @@ class wget:
                 fd.write(chunk)
 
 # %% Main
+def main(argv=None):
+    """Command-line interface for pixmotion."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ("install", "skill"):  # the Agent Skill has its own commands
+        from pixmotion import skills_install
+
+        return skills_install.main(argv)
+
+    folder = argparse.ArgumentParser(add_help=False)
+    folder.add_argument("--model-dir", help="search this directory for models, and download into it (default: the Hugging Face cache)")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("prompt")
+    common.add_argument("-m", "--model", help="a name from 'models', or a Hugging Face id")
+    common.add_argument("--memory", choices=utils.MEMORY_MODES, default="auto")
+    common.add_argument("--steps", type=int, help="default: the model's recommended number")
+    common.add_argument("--guidance", type=float, help="how strictly to follow the prompt, if the model supports it")
+    common.add_argument("--seed", type=int)
+    for_images = argparse.ArgumentParser(add_help=False)
+    for_images.add_argument("-o", "--output", default="output.png")
+    for_images.add_argument("-n", type=int, default=1, help="number of images")
+    for_images.add_argument("--turbo", action="store_true", help=f"same as --model {utils.MODEL_TURBO}")
+    for_videos = argparse.ArgumentParser(add_help=False)
+    for_videos.add_argument("-o", "--output", default="output.mp4")
+    for_videos.add_argument("--seconds", type=float, default=5)
+
+    parser = argparse.ArgumentParser(prog="pixmotion", description="Create and edit images, and make short videos")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("models", parents=[folder], help="list the models and what fits on this GPU")
+    t2i = commands.add_parser("text2image", parents=[folder, common, for_images], help="text to image")
+    t2i.add_argument("--width", type=int, default=1024)
+    t2i.add_argument("--height", type=int, default=1024)
+    ti2i = commands.add_parser("text_image2image", parents=[folder, common, for_images], help="text and image(s) to image")
+    ti2i.add_argument("-i", "--image", nargs="+", required=True, help="one or more input images")
+    ti2i.add_argument("--resolution", type=int, default=1024)
+    ti2i.add_argument("--strength", type=float, help="0 to 1, only for models that repaint, such as sdxl")
+    t2v = commands.add_parser("text2video", parents=[folder, common, for_videos], help="text to video")
+    t2v.add_argument("--width", type=int)
+    t2v.add_argument("--height", type=int)
+    ti2v = commands.add_parser("text_image2video", parents=[folder, common, for_videos], help="text and first frame to video")
+    ti2v.add_argument("-i", "--image", required=True, help="the first frame")
+    ti2v.add_argument("--resolution", type=int)
+    toon = commands.add_parser("cartoonize", parents=[folder], help="redraw a picture as a cartoon")
+    toon.add_argument("-i", "--image", required=True)
+    toon.add_argument("--style", choices=[*utils.STYLES, "all"], default="cartoon")
+    toon.add_argument("--strength", type=float, default=0.5, help=f"{utils.MIN_STRENGTH} (closer to the picture) to {utils.MAX_STRENGTH}")
+    toon.add_argument("--guidance", type=float, default=7.0)
+    toon.add_argument("--memory", choices=utils.MEMORY_MODES, default="auto")
+    toon.add_argument("--steps", type=int)
+    toon.add_argument("--seed", type=int)
+    toon.add_argument("--keep-size", action="store_true", help="resize the result back to the size of the picture")
+    toon.add_argument("--output-folder", default="output")
+    commands.add_parser("install", help="install the Agent Skill: pixmotion install skill")
+    commands.add_parser("skill", help="show the Agent Skill: pixmotion skill path")
+    args = parser.parse_args(argv)
+
+    model = pixmotion(model_dir=args.model_dir)
+    if args.command == "models":
+        model.models()
+        return
+    if args.command == "cartoonize":
+        try:
+            images = model.cartoonize(args.image, args.style, args.strength, args.guidance, args.steps, args.seed,
+                                      args.keep_size, args.memory)
+        except (utils.BlockedImage, ValueError) as error:
+            raise SystemExit(str(error))
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        for image in images:
+            utils.save_images([image], Path(args.output_folder) / f"cartoon_{image.info['style']}_{stamp}_s{image.info['seed']}.png")
+        return
+
+    options = {"steps": args.steps, "seed": args.seed, "memory": args.memory, "model": args.model}
+    if args.guidance is not None:
+        options["guidance_scale"] = args.guidance
+    if "video" in args.command:
+        options["seconds"] = args.seconds
+        if args.command == "text2video":
+            video = model.text2video(args.prompt, args.width, args.height, **options)
+        else:
+            video = model.text_image2video(args.prompt, args.image, args.resolution, **options)
+        video.save(args.output)
+        width, height = video.frames[0].size
+        logger.info(f"Saved {args.output} ({width}x{height}, {len(video.frames) / video.fps:.1f} seconds)")
+        return
+
+    options["n"] = args.n
+    if args.turbo and not args.model:
+        options["model"] = utils.MODEL_TURBO
+    if args.command == "text2image":
+        images = model.text2image(args.prompt, args.width, args.height, **options)
+    else:
+        if args.strength is not None:
+            options["strength"] = args.strength
+        images = model.text_image2image(args.prompt, args.image, args.resolution, **options)
+    utils.save_images(images, args.output)
+
+
 if __name__ == "__main__":
-    import pixmotion as pixmotion
+    main()

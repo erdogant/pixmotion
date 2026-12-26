@@ -6,9 +6,9 @@ build-backend = "setuptools.build_meta"
 name = "pixmotion"
 dynamic = ["version"]
 authors = [{ name = "Erdogan Taskesen", email = "erdogant@gmail.com" },]
-description = "pixmotion is a Python library for ..."
+description = "pixmotion is a Python library to create and edit images, and to make short videos, with a model you can switch."
 readme = "README.md"
-requires-python = ">=3"
+requires-python = ">=3.11"
 license = "MIT"
 keywords = ["Python", "pixmotion", "Machine Learning", "AI", ""]
 classifiers = [
@@ -22,14 +22,24 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
+    'torch>=2.6',
+    'torchvision',
+    'diffusers>=0.43',
+    'transformers>=5.27',
+    'accelerate>=1.16',
+    'bitsandbytes>=0.51',
+    'pillow',
     'numpy',
-    'matplotlib',
-    'tqdm',
+    'imageio',
+    'imageio-ffmpeg',
+    'ftfy',
     'datazets',
+    'matplotlib',
+    'requests',
 ]
 
 [project.scripts]
-pixmotion = "pixmotion.skills_install:main"
+pixmotion = "pixmotion.pixmotion:main"
 
 [tool.setuptools]
 include-package-data = true

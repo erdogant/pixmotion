@@ -1,13 +1,12 @@
 import logging
+import os
 
-# from datazets import get as import_example
+# Transformers loads extra kernels by default, and those need triton, which crashes on Windows.
+# Set these before transformers or diffusers is imported. A value that you set yourself is kept.
+os.environ.setdefault('USE_HUB_KERNELS', 'NO')
+os.environ.setdefault('XFORMERS_FORCE_DISABLE_TRITON', '1')
 
 from pixmotion.pixmotion import pixmotion
-
-# from pixmotion.pixmotion import (
-    # import_example,
-    # )
-
 
 __author__ = 'Erdogan Taskesen'
 __email__ = 'erdogant@gmail.com'
@@ -31,13 +30,14 @@ __doc__ = """
 pixmotion
 =====================================================================
 
-pixmotion is for...
+pixmotion creates and edits images, and makes short videos, with a model you can switch.
 
 Example
 -------
 >>> from pixmotion import pixmotion
 >>> model = pixmotion()
->>> pixmotion.plot()
+>>> model.text2image("A red fox in the snow")[0].save("fox.png")
+>>> model.plot()
 
 References
 ----------

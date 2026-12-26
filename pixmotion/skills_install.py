@@ -149,7 +149,7 @@ def install_skill_auto(global_install: bool = False) -> list[Path]:
 # CLI
 # ---------------------------------------------------------------------------
 
-def main():
+def main(argv=None):
     """Command-line interface for pixmotion."""
     parser = argparse.ArgumentParser(
         prog="pixmotion",
@@ -225,7 +225,7 @@ def main():
         help="Show the path to the bundled pixmotion Agent Skill.",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # ------------------------------------------------------------------
     # Dispatch
