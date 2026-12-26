@@ -1,27 +1,42 @@
-[![Python](https://img.shields.io/pypi/pyversions/pixmotion)](https://img.shields.io/pypi/pyversions/pixmotion)
-[![Pypi](https://img.shields.io/pypi/v/pixmotion)](https://pypi.org/project/pixmotion/)
-[![Docs](https://img.shields.io/badge/Sphinx-Docs-Green)](https://erdogant.github.io/pixmotion/)
-[![LOC](https://sloc.xyz/github/erdogant/pixmotion/?category=code)](https://github.com/erdogant/pixmotion/)
-[![Downloads](https://static.pepy.tech/personalized-badge/pixmotion?period=month&units=international_system&left_color=grey&right_color=brightgreen&left_text=PyPI%20downloads/month)](https://pepy.tech/project/pixmotion)
-[![Downloads](https://static.pepy.tech/personalized-badge/pixmotion?period=total&units=international_system&left_color=grey&right_color=brightgreen&left_text=Downloads)](https://pepy.tech/project/pixmotion)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/erdogant/pixmotion/blob/master/LICENSE)
+<div align="center">
+
+<a href="https://github.com/erdogant/pixmotion">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/erdogant/pixmotion/main/docs/figs/logo_dark.png">
+    <img src="https://raw.githubusercontent.com/erdogant/pixmotion/main/docs/figs/logo.png" alt="pixmotion" width="280">
+  </picture>
+</a>
+
+**Create images, edit them, and bring them to life as short videos, on your own GPU.**
+
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://github.com/erdogant/pixmotion/blob/main/pyproject.toml)
+[![License](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/erdogant/pixmotion/blob/main/LICENSE)
+[![Tests](https://github.com/erdogant/pixmotion/actions/workflows/pytest.yml/badge.svg)](https://github.com/erdogant/pixmotion/actions/workflows/pytest.yml)
+[![Stars](https://img.shields.io/github/stars/erdogant/pixmotion)](https://github.com/erdogant/pixmotion/stargazers)
 [![Forks](https://img.shields.io/github/forks/erdogant/pixmotion.svg)](https://github.com/erdogant/pixmotion/network)
 [![Issues](https://img.shields.io/github/issues/erdogant/pixmotion.svg)](https://github.com/erdogant/pixmotion/issues)
-[![Project Status](http://www.repostatus.org/badges/latest/active.svg)](http://www.repostatus.org/#active)
-[![DOI](https://zenodo.org/badge/231843440.svg)](https://zenodo.org/badge/latestdoi/231843440)
-[![Medium](https://img.shields.io/badge/Medium-Blog-black)](https://erdogant.github.io/pixmotion/pages/html/Documentation.html#medium-blog)
-[![Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://erdogant.github.io/pixmotion/pages/html/Documentation.html#colab-notebook)
-[![Donate](https://img.shields.io/badge/Support%20this%20project-grey.svg?logo=github%20sponsors)](https://erdogant.github.io/pixmotion/pages/html/Documentation.html#)
+[![Project Status](https://www.repostatus.org/badges/latest/active.svg)](https://www.repostatus.org/#active)
+[![Donate](https://img.shields.io/badge/Support%20this%20project-grey.svg?logo=github%20sponsors)](https://github.com/sponsors/erdogant)
 
-<div>
-<a href="https://erdogant.github.io/pixmotion/">
-  <img src="https://raw.githubusercontent.com/erdogant/pixmotion/master/docs/figs/logo.png"
-       width="250"
-       align="left" />
-</a>
-pixmotion is a Python package to create and edit images, and to make short videos, with a model you can switch.
-It works with Stable Diffusion XL, FLUX.2, Qwen-Image and Wan, and picks a memory mode that fits your GPU. ⭐️Star it if you like it⭐️
 </div>
+
+pixmotion is a Python package to create and edit images, and to make short videos, from a text prompt.
+The functions stay the same when you change the model, so you can switch between Stable Diffusion XL, FLUX.2, Qwen-Image and Wan
+when one is too large or too small for your GPU. It also picks a memory mode that should fit.
+
+⭐️ Star it if you like it ⭐️
+
+```python
+from pixmotion import pixmotion
+
+model = pixmotion(model='flux2-klein-4b')
+fox = model.text2image('A red fox in the snow', seed=42)[0]
+fox.save('fox.png')
+
+model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
+```
+
+**Contents:** [Features](#key-features) · [Installation](#installation) · [Examples](#examples) · [Command line](#command-line) · [Models](#choose-a-model) · [Model storage](#where-models-are-stored) · [GPU memory](#gpu-memory) · [Agent skill](#agent-skill)
 
 ---
 
@@ -36,14 +51,7 @@ It works with Stable Diffusion XL, FLUX.2, Qwen-Image and Wan, and picks a memor
 | `cartoonize` | Redraw a picture as a cartoon, in a fixed set of styles and with a content filter. |
 | `models` | List the models, and which ones fit on your GPU. |
 | `plot` | Show the last images, or frames of the last video. |
-
----
-
-### Resources and Links
-- **Example Notebooks:** [Examples](https://erdogant.github.io/pixmotion/pages/html/Documentation.html)
-- **Blog Posts:** [Medium](https://erdogant.github.io/pixmotion/pages/html/Documentation.html#medium-blog)
-- **Documentation:** [Website](https://erdogant.github.io/pixmotion)
-- **Bug Reports and Feature Requests:** [GitHub Issues](https://github.com/erdogant/pixmotion/issues)
+| `unload` | Free the GPU memory. |
 
 ---
 
@@ -64,51 +72,59 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 
 The last line should print `2.16.0+cu132 True`. If it prints `False`, update your NVIDIA driver.
 
-##### Import Library
-```python
-import pixmotion
-print(pixmotion.__version__)
-
-# Import library
-from pixmotion import pixmotion
-```
-
-##### Skills Installation
-
-Developing with Agentic Skills with this library is possible.
-The skills are bundled inside the `pixmotion` package. It is automatically available when you install pixmotion.
-First install the library as depicted above. Then you can install the skill locally or globally for the harness you want:
-
-```bash
-pixmotion install skill --auto           # detect + install locally
-pixmotion install skill --auto --global  # detect + install globally (~/)
-pixmotion install skill --global         # install claude globally (default harness)
-pixmotion install skill --harness opencode --global   # install opencode globally
-pixmotion install skill --harness claude              # unchanged original behaviour
-```
-
-<hr>
+---
 
 ### Examples
 
 ```python
 from pixmotion import pixmotion
 
+# See which models fit on your GPU, and which ones are already in model_dir
 model = pixmotion(model='flux2-klein-4b', model_dir='D:/models')
+model.models()
+```
 
+##### Create and edit images
+
+```python
 fox = model.text2image('A red fox in the snow', seed=42)[0]
 night = model.text_image2image('Make it night time', fox)[0]
 night.save('night.png')
 model.plot()
-
-model.cartoonize('photo.png', style='comic')[0].save('comic.png')
-model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 ```
 
-The model stays loaded between calls. Using another one, such as `model.text2image('A red fox', model='sdxl')`, replaces it.
-Use one `pixmotion` object, because each object holds its own model in memory.
+##### Make a video
 
-##### Command line
+```python
+# From text
+model.text2video('A red fox runs through the snow', seconds=3).save('fox.mp4')
+
+# From an image, which becomes the first frame
+model.text_image2video('The fox turns its head', fox, seconds=3).save('fox_moves.mp4')
+```
+
+Videos have no sound, and the models are made for clips of about 5 seconds.
+
+##### Turn a picture into a cartoon
+
+```python
+model.cartoonize('photo.png', style='comic')[0].save('comic.png')
+```
+
+The styles are `cartoon`, `anime`, `comic`, `3d` and `storybook`. Use `all` for one of each.
+
+##### Switch models
+
+```python
+model.text2image('A red fox in the snow', model='sdxl')
+```
+
+The model stays loaded between calls, and using another one replaces it.
+Use one `pixmotion` object, because each object holds its own model in memory. `model.unload()` frees the memory.
+
+---
+
+### Command line
 
 ```bash
 pixmotion models --model-dir D:/models
@@ -120,19 +136,6 @@ pixmotion cartoonize -i photo.png --style all
 ```
 
 Add `--help` after a command to see its options.
-
----
-
-### Where models are stored
-
-Set `model_dir` to the directory with your models. It is searched recursively before anything is downloaded:
-
-* A complete copy of the chosen model is used as it is. `pixmotion models --model-dir ...` shows which ones are found.
-* If the model is missing or its download was cut off, only the missing files are downloaded, into `model_dir`.
-
-Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
-the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`). Single-file checkpoints are not used.
-For a folder with another name, pass its path as `model`. Without `model_dir`, the Hugging Face cache is used.
 
 ---
 
@@ -156,6 +159,19 @@ For a model that needs a login, accept its terms on its Hugging Face page and ru
 
 ---
 
+### Where models are stored
+
+Set `model_dir` to the directory with your models. It is searched recursively before anything is downloaded:
+
+* A complete copy of the chosen model is used as it is. `pixmotion models --model-dir ...` shows which ones are found.
+* If the model is missing or its download was cut off, only the missing files are downloaded, into `model_dir`.
+
+Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
+the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`). Single-file checkpoints are not used.
+For a folder with another name, pass its path as `model`. Without `model_dir`, the Hugging Face cache is used.
+
+---
+
 ### GPU memory
 
 `memory="auto"` picks the best mode that should fit. The limits are estimates.
@@ -172,7 +188,20 @@ For video, `width=832, height=480, seconds=2` helps most, and is also much faste
 Only the Qwen models can do this. Use this prompt form and save as PNG:
 "This is an RGBA image with transparency. A cute dragon sticker. The image has alpha channel and the background is transparent."
 
-<hr>
+---
+
+### Agent skill
+
+The package includes a skill that teaches coding agents, such as Claude Code and OpenCode, how to use pixmotion.
+Install it in the current project, or add `--global` to install it in your home directory:
+
+```bash
+pixmotion install skill --auto               # every agent that is found
+pixmotion install skill --harness claude     # one agent: claude, opencode or agents
+pixmotion install skill --auto --global
+```
+
+---
 
 ### Contributors
 Setting up and maintaining pixmotion has been possible thanks to users and contributors. Thanks to:
