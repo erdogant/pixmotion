@@ -18,13 +18,15 @@
 [![Project Status](https://www.repostatus.org/badges/latest/active.svg)](https://www.repostatus.org/#active)
 [![Donate](https://img.shields.io/badge/Support%20this%20project-grey.svg?logo=github%20sponsors)](https://github.com/sponsors/erdogant)
 
-</div>
-
 pixmotion is a Python package to create and edit images, and to make short videos, from a text prompt.
 The functions stay the same when you change the model, so you can switch between Stable Diffusion XL, FLUX.2, Qwen-Image and Wan
 when one is too large or too small for your GPU. It also picks a memory mode that should fit.
 
+<br>
+
 ⭐️ Star it if you like it ⭐️
+
+</div>
 
 ```python
 from pixmotion import pixmotion
