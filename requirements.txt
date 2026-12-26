@@ -1,7 +1,18 @@
 #conda create -n env_pixmotion python=3.12
 #conda activate env_pixmotion
+# On Windows this installs PyTorch without GPU support. Use requirements-gpu.txt first.
 
-tqdm
+torch>=2.6
+torchvision
+diffusers>=0.43
+transformers>=5.27
+accelerate>=1.16
+bitsandbytes>=0.51
+pillow
+numpy
+imageio
+imageio-ffmpeg
+ftfy
+datazets
 matplotlib
 requests
-datazets

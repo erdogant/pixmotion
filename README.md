@@ -19,23 +19,23 @@
        width="250"
        align="left" />
 </a>
-pixmotion is a Python package for probability density fitting of univariate distributions for random variables.
-The pixmotion library can determine the best fit for over 90 theoretical distributions. The goodness-of-fit test is used to score for the best fit and after finding the best-fitted theoretical distribution, the loc, scale, and arg parameters are returned.
-It can be used for parametric, non-parametric, and discrete distributions. ⭐️Star it if you like it⭐️
+pixmotion is a Python package to create and edit images, and to make short videos, with a model you can switch.
+It works with Stable Diffusion XL, FLUX.2, Qwen-Image and Wan, and picks a memory mode that fits your GPU. ⭐️Star it if you like it⭐️
 </div>
 
 ---
 
 ### Key Features
 
-| Feature | Description |
+| Method | Description |
 |--------|-------------|
-| [**Parametric Fitting**](https://erdogant.github.io/pixmotion/pages/html/Parametric.html) | Fit distributions on empirical data X. |
-| [**Non-Parametric Fitting**](https://erdogant.github.io/pixmotion/pages/html/Quantile.html) | Fit distributions on empirical data X using non-parametric approaches (quantile, percentiles). |
-| [**Discrete Fitting**](https://erdogant.github.io/pixmotion/pages/html/Discrete.html) | Fit distributions on empirical data X using binomial distribution. |
-| [**Predict**](https://erdogant.github.io/pixmotion/pages/html/Functions.html#module-pixmotion.pixmotion.pixmotion.predict) | Compute probabilities for response variables y. |
-| [**Synthetic Data**](https://erdogant.github.io/pixmotion/pages/html/Generate.html) |  Generate synthetic data. |
-| [**Plots**](https://erdogant.github.io/pixmotion/pages/html/Plots.html) | Varoius plotting functionalities. |
+| `text2image` | Create images from a text prompt. |
+| `text_image2image` | Edit or combine images with a text prompt. |
+| `text2video` | Create a short video from a text prompt. |
+| `text_image2video` | Bring an image to life with a text prompt. |
+| `cartoonize` | Redraw a picture as a cartoon, in a fixed set of styles and with a content filter. |
+| `models` | List the models, and which ones fit on your GPU. |
+| `plot` | Show the last images, or frames of the last video. |
 
 ---
 
@@ -47,32 +47,24 @@ It can be used for parametric, non-parametric, and discrete distributions. ⭐�
 
 ---
 
-### Background
-
-* For the parametric approach, The pixmotion library can determine the best fit across 89 theoretical distributions.
-  To score the fit, one of the scoring statistics for the good-of-fitness test can be used used, such as RSS/SSE, Wasserstein,
-  Kolmogorov-Smirnov (KS), or Energy. After finding the best-fitted theoretical distribution, the loc, scale,
-  and arg parameters are returned, such as mean and standard deviation for normal distribution.
-
-* For the non-parametric approach, the pixmotion library contains two methods, the quantile and percentile method.
-  Both methods assume that the data does not follow a specific probability distribution. In the case of the quantile method,
-  the quantiles of the data are modeled whereas for the percentile method, the percentiles are modeled.
-
----
-
 ### Installation
 
-##### Install pixmotion from PyPI
+You need an NVIDIA GPU and Python 3.11 or newer. The first file installs PyTorch with GPU support.
+
 ```bash
-pip install pixmotion
+conda create -n env_pixmotion python=3.12 -y
+conda activate env_pixmotion
+
+git clone https://github.com/erdogant/pixmotion
+cd pixmotion
+python -m pip install -r requirements-gpu.txt
+python -m pip install .
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 ```
 
-##### Install from Github source
-```bash
-pip install git+https://github.com/erdogant/pixmotion
-```
+The last line should print `2.16.0+cu132 True`. If it prints `False`, update your NVIDIA driver.
 
-##### Imort Library
+##### Import Library
 ```python
 import pixmotion
 print(pixmotion.__version__)
@@ -84,7 +76,7 @@ from pixmotion import pixmotion
 ##### Skills Installation
 
 Developing with Agentic Skills with this library is possible.
-The skills are bundled inside the `pixmotion` package. It is automatically available when you install Thompson from PyPI.
+The skills are bundled inside the `pixmotion` package. It is automatically available when you install pixmotion.
 First install the library as depicted above. Then you can install the skill locally or globally for the harness you want:
 
 ```bash
@@ -99,57 +91,91 @@ pixmotion install skill --harness claude              # unchanged original behav
 
 ### Examples
 
-##### [Example: Quick start to find best fit for your input data](https://erdogant.github.io/pixmotion/pages/html/Examples.html#)
-
 ```python
+from pixmotion import pixmotion
 
-# [pixmotion] >INFO> fit
-# [pixmotion] >INFO> transform
-# [pixmotion] >INFO> [norm      ] [0.00 sec] [RSS: 0.00108326] [loc=-0.048 scale=1.997]
-# [pixmotion] >INFO> [expon     ] [0.00 sec] [RSS: 0.404237] [loc=-6.897 scale=6.849]
-# [pixmotion] >INFO> [pareto    ] [0.00 sec] [RSS: 0.404237] [loc=-536870918.897 scale=536870912.000]
-# [pixmotion] >INFO> [dweibull  ] [0.06 sec] [RSS: 0.0115552] [loc=-0.031 scale=1.722]
-# [pixmotion] >INFO> [t         ] [0.59 sec] [RSS: 0.00108349] [loc=-0.048 scale=1.997]
-# [pixmotion] >INFO> [genextreme] [0.17 sec] [RSS: 0.00300806] [loc=-0.806 scale=1.979]
-# [pixmotion] >INFO> [gamma     ] [0.05 sec] [RSS: 0.00108459] [loc=-1862.903 scale=0.002]
-# [pixmotion] >INFO> [lognorm   ] [0.32 sec] [RSS: 0.00121597] [loc=-110.597 scale=110.530]
-# [pixmotion] >INFO> [beta      ] [0.10 sec] [RSS: 0.00105629] [loc=-16.364 scale=32.869]
-# [pixmotion] >INFO> [uniform   ] [0.00 sec] [RSS: 0.287339] [loc=-6.897 scale=14.437]
-# [pixmotion] >INFO> [loggamma  ] [0.12 sec] [RSS: 0.00109042] [loc=-370.746 scale=55.722]
-# [pixmotion] >INFO> Compute confidence intervals [parametric]
-# [pixmotion] >INFO> Compute significance for 9 samples.
-# [pixmotion] >INFO> Multiple test correction method applied: [fdr_bh].
-# [pixmotion] >INFO> Create PDF plot for the parametric method.
-# [pixmotion] >INFO> Mark 5 significant regions
-# [pixmotion] >INFO> Estimated distribution: beta [loc:-16.364265, scale:32.868811]
+model = pixmotion(model='flux2-klein-4b', model_dir='D:/models')
+
+fox = model.text2image('A red fox in the snow', seed=42)[0]
+night = model.text_image2image('Make it night time', fox)[0]
+night.save('night.png')
+model.plot()
+
+model.cartoonize('photo.png', style='comic')[0].save('comic.png')
+model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 ```
 
-<p align="left">
-  <a href="https://erdogant.github.io/pixmotion/pages/html/Examples.html#make-predictions">
-  <img src="https://github.com/erdogant/pixmotion/blob/master/docs/figs/example_figP4c.png" width="450" />
-  </a>
-</p>
+The model stays loaded between calls. Using another one, such as `model.text2image('A red fox', model='sdxl')`, replaces it.
+Use one `pixmotion` object, because each object holds its own model in memory.
 
+##### Command line
 
-#
+```bash
+pixmotion models --model-dir D:/models
+pixmotion text2image "A red fox in the snow" -o fox.png --model flux2-klein-4b --model-dir D:/models
+pixmotion text_image2image "Make it night time" -i fox.png -o night.png
+pixmotion text2video "A red fox runs through the snow" -o fox.mp4
+pixmotion text_image2video "The fox turns its head" -i fox.png -o fox_moves.mp4 --seconds 3
+pixmotion cartoonize -i photo.png --style all
+```
 
-##### [Example: Plot summary of the tested distributions](https://erdogant.github.io/pixmotion/pages/html/Examples.html#plot-rss)
+Add `--help` after a command to see its options.
 
-After we have a fitted model, we can make some predictions using the theoretical distributions.
-After making some predictions, we can plot again but now the predictions are automatically included.
+---
 
-<p align="left">
-  <a href="https://erdogant.github.io/pixmotion/pages/html/Examples.html#plot-rss">
-  <img src="https://github.com/erdogant/pixmotion/blob/master/docs/figs/fig1_summary.png" width="450" />
-  </a>
-</p>
+### Where models are stored
 
-#
+Set `model_dir` to the directory with your models. It is searched recursively before anything is downloaded:
+
+* A complete copy of the chosen model is used as it is. `pixmotion models --model-dir ...` shows which ones are found.
+* If the model is missing or its download was cut off, only the missing files are downloaded, into `model_dir`.
+
+Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
+the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`). Single-file checkpoints are not used.
+For a folder with another name, pass its path as `model`. Without `model_dir`, the Hugging Face cache is used.
+
+---
+
+### Choose a model
+
+| Model | Download | Makes | License |
+|---|---|---|---|
+| `sdxl` | 7 GB | images, repaints one input image and doesn't follow edit instructions | OpenRAIL++ |
+| `flux2-klein-4b` | 16 GB | images and edits, 4 steps | Apache 2.0, commercial use allowed |
+| `qwen-2.1-turbo` | 32 GB | images and edits, 8 steps | non-commercial |
+| `qwen-2.1` (default) | 33 GB | images and edits, 40 steps | non-commercial |
+| `flux2-klein-9b` | 35 GB | images and edits, 4 steps, needs a login | non-commercial |
+| `flux2-dev` | 113 GB | images and edits, 50 steps, needs a login | non-commercial |
+| `wan2.1-1.3b` | 29 GB | video from text, 480p | Apache 2.0, commercial use allowed |
+| `wan2.2-5b` (default) | 34 GB | video from text or an image, 720p | Apache 2.0, commercial use allowed |
+
+You can also pass the Hugging Face id of another model, if it is in diffusers format and its type is supported.
+To add a name of your own, add an entry to `MODELS` at the top of `pixmotion/utils.py`.
+
+For a model that needs a login, accept its terms on its Hugging Face page and run `hf auth login`.
+
+---
+
+### GPU memory
+
+`memory="auto"` picks the best mode that should fit. The limits are estimates.
+
+- `full`: everything on the GPU, fastest
+- `offload`: one part on the GPU at a time, the rest in normal memory
+- `4bit`: offload plus compressed weights, slight quality loss
+
+If you run out of memory, try a smaller model or a smaller size, such as `width=768, height=768`.
+For video, `width=832, height=480, seconds=2` helps most, and is also much faster.
+
+### Transparent images
+
+Only the Qwen models can do this. Use this prompt form and save as PNG:
+"This is an RGBA image with transparency. A cute dragon sticker. The image has alpha channel and the background is transparent."
 
 <hr>
 
 ### Contributors
-Setting up and maintaining bnlearn has been possible thanks to users and contributors. Thanks to:
+Setting up and maintaining pixmotion has been possible thanks to users and contributors. Thanks to:
 
 <p align="left">
   <a href="https://github.com/erdogant/pixmotion/graphs/contributors">
