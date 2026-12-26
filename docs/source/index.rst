@@ -7,13 +7,11 @@ pixmotion's documentation!
 
 .. |logo| image:: ../figs/logo.png
    :width: 125px
-   :height: 125px
 
 .. container:: logo-description
 
    .. image:: ../figs/logo.png
       :width: 125px
-      :height: 125px
       :align: left
       :alt: pixmotion logo
 
