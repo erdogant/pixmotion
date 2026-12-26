@@ -1,0 +1,13 @@
+import unittest
+import pixmotion as pixmotion
+import matplotlib
+# Use non-interactive backend for tests
+matplotlib.use('Agg')
+
+class Testpixmotion(unittest.TestCase):
+
+    def test_import_example(self):
+        assert 1==1
+
+    def test_plot(self):
+        1==1
