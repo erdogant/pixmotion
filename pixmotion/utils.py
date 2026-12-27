@@ -520,15 +520,21 @@ def size_like(image, area):
 
 
 def save_images(images, output):
-    """Save one image to this path, or several with a number added to the name."""
+    """Save one image to this path, or several with their style or a number added to the name. Returns the paths."""
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
-    for i, image in enumerate(images):
-        path = output if len(images) == 1 else output.with_stem(f"{output.stem}_{i + 1}")
+    names = [image.info.get("style") for image in images]
+    if None in names or len(set(names)) < len(names):
+        names = range(1, len(images) + 1)
+    paths = []
+    for name, image in zip(names, images):
+        path = output if len(images) == 1 else output.with_stem(f"{output.stem}_{name}")
         if path.suffix.lower() in (".jpg", ".jpeg"):
             image = image.convert("RGB")  # JPEG has no transparency
         image.save(path)
         logger.info(f"Saved {path} ({image.width}x{image.height})")
+        paths.append(path)
+    return paths
 
 
 @dataclass
