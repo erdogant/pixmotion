@@ -86,6 +86,25 @@ model = pixmotion(model='flux2-klein-4b', model_dir='D:/models')
 model.models()
 ```
 
+##### Download a new model
+
+A model is downloaded the first time you use it. To do that beforehand, for example with Qwen-Image-2.1 (33 GB):
+
+```python
+model = pixmotion(model='qwen-2.1', model_dir='D:/models')
+model.find_model()   # the folder if it is already there, or None
+model.load()         # download what is missing, and load the model
+```
+
+If the download is interrupted, run it again to resume. For a model that is not in the [list](#choose-a-model), use its
+Hugging Face id, such as `model='Tongyi-MAI/Z-Image-Turbo'` (33 GB).
+
+To only download it, without loading it on the GPU:
+
+```bash
+hf download Qwen/Qwen-Image-2.1 --cache-dir D:/models
+```
+
 ##### Create and edit images
 
 ```python
