@@ -60,6 +60,7 @@ class pixmotion():
         >>> fox = model.text2image('A red fox in the snow', seed=42)[0]
         >>> night = model.text_image2image('Make it night time', fox)[0]
         >>> model.plot()
+        >>> model.save('fox_night.png')
         >>> model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 
         References
@@ -495,6 +496,46 @@ class pixmotion():
         fig.tight_layout()
         plt.show()
         return fig, axes
+
+    def save(self, path):
+        """Save the last images or the last video.
+
+        Parameters
+        ----------
+        path : str
+            File to write, such as 'fox.png' or 'fox.mp4'. Missing folders are created, and an existing file is replaced.
+            Without an extension, images become .png and a video becomes .mp4.
+            Several images each get their own file: with the style in the name after cartoonize(style='all'), such as
+            fox_anime.png, and otherwise with a number, such as fox_1.png.
+
+        Returns
+        -------
+        list of the paths that were written, which is empty if there are no results yet.
+
+        Examples
+        --------
+        >>> model.cartoonize('photo.png', style='all')
+        >>> model.save('d:/temp/fox_cartoon.png')
+
+        """
+        if not self.results:
+            logger.warning("Nothing to save yet. Create an image or video first.")
+            return []
+        path = Path(path).expanduser()
+        if path.is_dir():
+            raise ValueError(f"{path} is a folder. Add a file name, such as {path / 'result.png'}")
+        is_video = isinstance(self.results, utils.Video)
+        extension = path.suffix.lower()
+        if not extension:
+            path = path.with_suffix(".mp4" if is_video else ".png")
+        elif is_video == (Image.registered_extensions().get(extension) in Image.SAVE):
+            kind, example = ("a video", ".mp4") if is_video else ("images", ".png")
+            raise ValueError(f"The last results are {kind}, which can't be saved as {extension}. Use {example} for example.")
+        if is_video:
+            self.results.save(path)
+            logger.info(f"Saved {path}")
+            return [path]
+        return utils.save_images(self.results, path)
 
     def import_example(self, data='flowers', url=None, sep=','):
         """Import example dataset from github source.

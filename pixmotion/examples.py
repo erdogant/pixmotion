@@ -40,6 +40,8 @@ night.save('d:/temp/fox_night.png')
 # %%
 model.cartoonize(fox, style='all')
 model.plot()
+# One file for each style: fox_cartoon_anime.png, fox_cartoon_comic.png, ...
+model.save('d:/temp/fox_cartoon.png')
 
 # %% Text to video
 model.text2video('A red fox runs through the snow', seconds=3).save('d:/temp/fox.mp4')
