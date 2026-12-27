@@ -2,40 +2,39 @@
 Save and Load
 ''''''''''''''
 
-Saving and loading models is desired as the learning proces of a model for ``pixmotion`` can take up to hours.
-In order to accomplish this, we created two functions: function :func:`pixmotion.save` and function :func:`pixmotion.load`
-Below we illustrate how to save and load models.
-
-
 Saving
 ----------------
 
-Saving a learned model can be done using the function :func:`pixmotion.save`:
+``save`` writes the last result to disk. It works after every method that creates images or a video:
 
 .. code:: python
 
-    import pixmotion
+    from pixmotion import pixmotion
+    model = pixmotion()
 
-    # Load example data
-    X,y_true = pixmotion.load_example()
+    # One image
+    fox = model.text2image('A red fox in the snow')[0]
+    model.save('d:/temp/fox.png')
 
-    # Learn model
-    model = pixmotion.fit_transform(X, y_true, pos_label='bad')
+    # Several images: fox_cartoon_anime.png, fox_cartoon_comic.png, ...
+    model.cartoonize(fox, style='all')
+    model.save('d:/temp/fox_cartoon.png')
 
-    Save model
-    status = pixmotion.save(model, 'learned_model_v1')
+    # Video
+    model.text2video('A red fox runs through the snow', seconds=3)
+    model.save('d:/temp/fox.mp4')
 
+Several images without a style get a number, such as ``fox_1.png``. Missing folders are created, and an existing file is
+replaced. ``save`` returns the paths that were written.
 
 
 Loading
 ----------------------
 
-Loading a learned model can be done using the function :func:`pixmotion.load`:
+``load`` loads a model, and downloads what is missing. The other methods do this by themselves on the first call:
 
 .. code:: python
 
-    import pixmotion
-
-    # Load model
-    model = pixmotion.load(model, 'learned_model_v1')
+    model = pixmotion(model='flux2-klein-4b', model_dir='D:/models')
+    model.load()
 

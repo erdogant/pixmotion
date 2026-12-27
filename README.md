@@ -110,9 +110,11 @@ hf download Qwen/Qwen-Image-2.1 --cache-dir D:/models
 ```python
 fox = model.text2image('A red fox in the snow', seed=42)[0]
 night = model.text_image2image('Make it night time', fox)[0]
-night.save('night.png')
 model.plot()
+model.save('night.png')
 ```
+
+`model.save()` saves the last result of any method, images or video. Several images each get their own file.
 
 ##### Make a video
 
@@ -129,10 +131,12 @@ Videos have no sound, and the models are made for clips of about 5 seconds.
 ##### Turn a picture into a cartoon
 
 ```python
-model.cartoonize('photo.png', style='comic')[0].save('comic.png')
+model.cartoonize('photo.png', style='all')
+model.plot()
+model.save('cartoon.png')   # cartoon_anime.png, cartoon_comic.png, ...
 ```
 
-The styles are `cartoon`, `anime`, `comic`, `3d` and `storybook`. Use `all` for one of each.
+The styles are `cartoon`, `anime`, `comic`, `3d` and `storybook`. `all` makes one of each.
 
 ##### Switch models
 

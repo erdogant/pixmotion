@@ -304,6 +304,34 @@ class TestMethods(unittest.TestCase):
     def test_plot_without_results(self):
         self.assertIsNone(pixmotion().plot())
 
+    def test_save(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            self.assertEqual(self.model.save(folder / 'nothing.png'), [])
+            self.model.text2image('fox')
+            self.assertEqual(self.model.save(f'{folder}/new/fox'), [folder / 'new' / 'fox.png'])
+            self.model.text2image('fox', n=2)
+            self.assertEqual(self.model.save(folder / 'fox.jpg'), [folder / 'fox_1.jpg', folder / 'fox_2.jpg'])
+            with mock.patch.object(utils, 'load_filter'), mock.patch.object(utils, 'check_image'):
+                self.model.cartoonize(Image.new('RGB', (300, 200)), style='all')
+            paths = self.model.save(folder / 'toon.png')
+            self.assertEqual(paths, [folder / f'toon_{style}.png' for style in utils.STYLES])
+            for path in paths:
+                with Image.open(path) as image:
+                    image.verify()
+            for wrong in (folder, folder / 'fox.mp4'):
+                with self.assertRaises(ValueError):
+                    self.model.save(wrong)
+
+    def test_save_video(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.model.text2video('fox', width=64, height=64, seconds=1)
+            path = Path(folder) / 'new' / 'fox.mp4'
+            self.assertEqual(self.model.save(path.with_suffix('')), [path])
+            self.assertGreater(path.stat().st_size, 0)
+            with self.assertRaises(ValueError):
+                self.model.save(path.with_suffix('.png'))
+
 
 class TestPackage(unittest.TestCase):
 

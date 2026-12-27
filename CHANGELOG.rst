@@ -17,4 +17,5 @@ Added
 * ``incomplete_models``: show incomplete models and leftover files that can be deleted
 * Without ``model_dir``, the folders of ComfyUI, LM Studio, Stability Matrix and InvokeAI are searched too
 * Unfinished downloads are resumed where they are, with a message
+* ``save``: save the last images or the last video
 * Command line: ``pixmotion text2image ...`` and the other methods
