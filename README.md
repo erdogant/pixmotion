@@ -36,7 +36,7 @@ fox.save('fox.png')
 model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 ```
 
-**Contents:** [Features](#key-features) · [Installation](#installation) · [Examples](#examples) · [Command line](#command-line) · [Models](#choose-a-model) · [Model storage](#where-models-are-stored) · [GPU memory](#gpu-memory) · [Agent skill](#agent-skill)
+**Contents:** [Features](#key-features) · [Installation](#installation) · [Examples](#examples) · [Command line](#command-line) · [Models](#choose-a-model) · [Model storage](#where-models-are-stored) · [GPU memory](#gpu-memory)
 
 ---
 
@@ -211,19 +211,6 @@ For video, `width=832, height=480, seconds=2` helps most, and is also much faste
 
 Only the Qwen models can do this. Use this prompt form and save as PNG:
 "This is an RGBA image with transparency. A cute dragon sticker. The image has alpha channel and the background is transparent."
-
----
-
-### Agent skill
-
-The package includes a skill that teaches coding agents, such as Claude Code and OpenCode, how to use pixmotion.
-Install it in the current project, or add `--global` to install it in your home directory:
-
-```bash
-pixmotion install skill --auto               # every agent that is found
-pixmotion install skill --harness claude     # one agent: claude, opencode or agents
-pixmotion install skill --auto --global
-```
 
 ---
 

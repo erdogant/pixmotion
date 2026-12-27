@@ -57,22 +57,6 @@ Github Source
 
 
 
-Skills
-**********************
-
-Developing with Agentic Skills with this library is possible.
-The skills are bundled inside the `pixmotion` package. It is automatically available when you install Thompson from PyPI.
-First install the library as depicted above. Then you can install the skill locally or globally for the harness you want:
-
-.. code-block:: console
-
-    pixmotion install skill --auto                       # detect + install locally
-    pixmotion install skill --auto --global              # detect + install globally (~/)
-    pixmotion install skill --global                     # install claude globally (default harness)
-    pixmotion install skill --harness opencode --global  # install opencode globally
-    pixmotion install skill --harness claude             # unchanged original behaviour
-
-
 Uninstalling
 ################
 

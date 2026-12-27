@@ -334,10 +334,6 @@ class TestPackage(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(['find', 'sdxl', '--model-dir', folder])
 
-    def test_skill_is_included(self):
-        from pixmotion.skills_install import skill_path
-        self.assertTrue((skill_path() / 'SKILL.md').is_file())
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -11,7 +11,6 @@ import argparse
 import gc
 import os
 import secrets
-import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -622,12 +621,6 @@ class wget:
 # %% Main
 def main(argv=None):
     """Command-line interface for pixmotion."""
-    argv = sys.argv[1:] if argv is None else argv
-    if argv and argv[0] in ("install", "skill"):  # the Agent Skill has its own commands
-        from pixmotion import skills_install
-
-        return skills_install.main(argv)
-
     folder = argparse.ArgumentParser(add_help=False)
     folder.add_argument("--model-dir", help="search this directory for models, and download into it (default: search the folders of "
                         "known apps, and download into the Hugging Face cache)")
@@ -675,8 +668,6 @@ def main(argv=None):
     toon.add_argument("--seed", type=int)
     toon.add_argument("--keep-size", action="store_true", help="resize the result back to the size of the picture")
     toon.add_argument("--output-folder", default="output")
-    commands.add_parser("install", help="install the Agent Skill: pixmotion install skill")
-    commands.add_parser("skill", help="show the Agent Skill: pixmotion skill path")
     args = parser.parse_args(argv)
 
     model = pixmotion(model_dir=args.model_dir)
