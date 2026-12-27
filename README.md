@@ -52,6 +52,7 @@ model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 | `models` | List the models, and which ones fit on your GPU. |
 | `find_model` | Check whether a model is already on disk. |
 | `incomplete_models` | Show incomplete models and leftover files that you can delete. |
+| `remove_leftovers` | Remove the leftover download files of a complete model. |
 | `plot` | Show the last images, or frames of the last video. |
 | `unload` | Free the GPU memory. |
 
@@ -155,6 +156,7 @@ Use one `pixmotion` object, because each object holds its own model in memory. `
 pixmotion models --model-dir D:/models
 pixmotion find flux2-klein-4b --model-dir D:/models
 pixmotion incomplete
+pixmotion clean flux2-klein-4b --model-dir D:/models
 pixmotion text2image "A red fox in the snow" -o fox.png --model flux2-klein-4b --model-dir D:/models
 pixmotion text_image2image "Make it night time" -i fox.png -o night.png
 pixmotion text2video "A red fox runs through the snow" -o fox.mp4
@@ -210,6 +212,7 @@ Check whether a model is there, or find what you can delete to free space:
 ```python
 model.find_model('flux2-klein-4b')   # the folder, or None
 model.incomplete_models()            # shows folders and sizes, deletes nothing
+model.remove_leftovers('flux2-klein-4b')   # removes partial files of old downloads, if the model is complete
 ```
 
 Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
