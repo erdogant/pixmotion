@@ -13,4 +13,8 @@ Added
 * Empty Python project directory structure
 * Class ``pixmotion`` with ``text2image``, ``text_image2image``, ``text2video``, ``text_image2video`` and ``cartoonize``
 * ``model_dir``: search a directory recursively for models before downloading
+* ``find_model``: check whether a model is already on disk
+* ``incomplete_models``: show incomplete models and leftover files that can be deleted
+* Without ``model_dir``, the folders of ComfyUI, LM Studio, Stability Matrix and InvokeAI are searched too
+* Unfinished downloads are resumed where they are, with a message
 * Command line: ``pixmotion text2image ...`` and the other methods

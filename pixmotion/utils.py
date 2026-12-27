@@ -13,6 +13,7 @@ diffusers, are imported where they are used, so that importing pixmotion stays f
 import inspect
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -100,6 +101,7 @@ WORKING_GB = 3  # estimated GPU memory needed on top of the weights at 1024x1024
 # service: users will upload pictures of other people, including children.
 CARTOON_MODEL = "sdxl-cartoon"
 FILTER_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+FILTER_PARTS = {"feature_extractor": "CLIPImageProcessor", "safety_checker": "StableDiffusionSafetyChecker"}
 MIN_STRENGTH, MAX_STRENGTH = 0.35, 0.65
 KEEP = "same composition, same pose, fully clothed, family friendly"
 STYLES = {
@@ -113,6 +115,76 @@ NEGATIVE = (
     "photo, photorealistic, realistic skin, nude, nsfw, revealing clothes, "
     "lowres, blurry, bad anatomy, extra fingers, deformed face, watermark, text"
 )
+
+
+# %% Folders of other apps
+def known_model_dirs():
+    """The folders where well-known apps keep their models, as {folder: app}. Only folders that exist are listed.
+
+    Apps that let you choose the folder store that choice in a settings file, which is read where possible.
+    """
+    from huggingface_hub import constants
+
+    home = Path.home()
+    local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData" / "Local")
+    settings = [Path(os.environ["APPDATA"])] if os.environ.get("APPDATA") else []
+    settings += [home / "Library" / "Application Support", home / ".config"]
+
+    lmstudio = Path(_read_text(home / ".lmstudio-home-pointer") or home / ".lmstudio")
+    lmstudio_dirs = [_read_json(lmstudio / "settings.json").get("downloadsFolder"), lmstudio / "models",
+                     home / ".cache" / "lm-studio" / "models"]
+
+    comfy = [home, local / "Comfy-Desktop"]
+    if os.name == "nt":  # installed on another drive, Comfy Desktop keeps its models on that drive
+        comfy += [Path(f"{letter}:/Comfy-Desktop") for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ"]
+    comfy_dirs = [base / "ComfyUI-Shared" / "models" for base in comfy]
+    for base in comfy:
+        installs = base / "ComfyUI-Installs"
+        if _is_dir(installs):
+            comfy_dirs += [*installs.glob("*/models"), *installs.glob("*/ComfyUI/models")]
+    chosen = [_read_json(folder / "ComfyUI" / "config.json").get("basePath") for folder in settings]
+    comfy_dirs += [Path(base) / "models" for base in (*chosen, home / "ComfyUI", home / "Documents" / "ComfyUI") if base]
+
+    stability = [_read_json(folder / "StabilityMatrix" / "library.json").get("LibraryPath") for folder in settings]
+    stability += [folder / "StabilityMatrix" for folder in settings]
+    invoke = Path(os.environ.get("INVOKEAI_ROOT") or home / "invokeai")
+
+    apps = {
+        "Hugging Face": [constants.HF_HUB_CACHE],
+        "ComfyUI": comfy_dirs,
+        "LM Studio": lmstudio_dirs,
+        "Stability Matrix": [Path(base) / "Models" for base in stability if base],
+        "InvokeAI": [os.environ.get("INVOKEAI_MODELS_DIR"), invoke / "models"],
+    }
+    found = {}
+    for app, folders in apps.items():
+        for folder in folders:
+            if folder and _is_dir(Path(folder).expanduser()):
+                found.setdefault(Path(folder).expanduser().resolve(), app)
+    return found
+
+
+def _is_dir(path):
+    try:
+        return path.is_dir()
+    except OSError:  # such as a drive without a disk
+        return False
+
+
+def _read_text(path):
+    try:
+        return path.read_text(encoding="utf-8-sig").strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def _read_json(path):
+    """The settings in a JSON file, or an empty dict if it can't be read."""
+    try:
+        content = json.loads(_read_text(path))
+    except ValueError:
+        return {}
+    return content if isinstance(content, dict) else {}
 
 
 # %% Find models on disk
@@ -162,14 +234,33 @@ def _components(folder):
 
 def _is_complete(folder, components, variant=None):
     """True if every part is there. Schedulers, tokenizers and processors have no weights to check."""
+    return all(_part_complete(folder / name, class_name, (variant,)) for name, class_name in components.items())
+
+
+def _part_complete(part, class_name, variants):
+    """True if this part has a complete set of files for one of the variants."""
+    if any(kind in class_name for kind in ("Scheduler", "Tokenizer", "Processor", "FeatureExtractor")):
+        return part.is_dir() and any(part.iterdir())
+    return (part / "config.json").is_file() and any(_weights_complete(part, variant) for variant in variants)
+
+
+def _missing_parts(folder, components):
+    """The parts that are incomplete in every variant, such as fp16, that is on disk."""
+    missing = []
     for name, class_name in components.items():
-        part = folder / name
-        if any(kind in class_name for kind in ("Scheduler", "Tokenizer", "Processor", "FeatureExtractor")):
-            if not part.is_dir() or not any(part.iterdir()):
-                return False
-        elif not (part / "config.json").is_file() or not _weights_complete(part, variant):
-            return False
-    return True
+        files = [path.name for path in (folder / name).glob("*")]
+        variants = [re.fullmatch(r"(?:diffusion_pytorch_model|model|pytorch_model)"
+                                 r"(?:\.(?:safetensors|bin)\.index\.([^.]+)\.json|\.([^.]+)\.(?:safetensors|bin))", file) for file in files]
+        variants = {match[1] or match[2] for match in variants if match}
+        if not _part_complete(folder / name, class_name, (None, *variants)):
+            missing.append(name)
+    return missing
+
+
+def search_folders(model_dir=None):
+    """All folders in model_dir, or in the known folders of other apps if it is None."""
+    roots = known_model_dirs() if model_dir is None else [model_dir]
+    return list(dict.fromkeys(folder for root in roots for folder in list_folders(root)))
 
 
 def list_folders(model_dir):
@@ -192,7 +283,7 @@ def find_model(repo, folders, variant=None, components=None):
     repo : str
         Hugging Face id, such as 'Qwen/Qwen-Image-2.1'.
     folders : list
-        Folders from list_folders. Two layouts are recognized:
+        Folders from search_folders. Two layouts are recognized:
             * the Hugging Face cache: models--Qwen--Qwen-Image-2.1/snapshots/...
             * a plain folder in diffusers format, named Qwen-Image-2.1, Qwen--Qwen-Image-2.1 or Qwen_Qwen-Image-2.1
     variant : str
@@ -206,19 +297,12 @@ def find_model(repo, folders, variant=None, components=None):
         (folder, variant), or (None, variant) if there is no complete copy.
 
     """
-    cache_name = "models--" + repo.replace("/", "--")
-    names = {name.lower() for name in (repo.split("/")[-1], repo.replace("/", "--"), repo.replace("/", "_"))}
-    for folder in folders:
-        if folder.name.lower() == cache_name.lower():
-            if _is_unfinished(folder):
-                logger.info(f"{folder} holds an unfinished download of {repo}.")
-                continue
-            candidates = _snapshots(folder)
-        elif folder.name.lower() in names:
-            candidates = [folder]
-        else:
+    for folder in _folders_of(repo, folders):
+        in_cache = folder.name.startswith("models--")
+        if in_cache and _is_unfinished(folder):
+            logger.info(f"{folder} holds an unfinished download of {repo}.")
             continue
-        for candidate in candidates:
+        for candidate in _snapshots(folder) if in_cache else [folder]:
             parts = components or _components(candidate)
             if not parts:
                 continue
@@ -227,6 +311,13 @@ def find_model(repo, folders, variant=None, components=None):
                     return candidate, option
             logger.info(f"{candidate} is not a complete copy of {repo}.")
     return None, variant
+
+
+def _folders_of(repo, folders):
+    """The folders with the name of this model. See find_model for the names."""
+    names = {name.lower() for name in ("models--" + repo.replace("/", "--"), repo.split("/")[-1],
+                                       repo.replace("/", "--"), repo.replace("/", "_"))}
+    return [folder for folder in folders if folder.name.lower() in names]
 
 
 def _is_unfinished(folder):
@@ -242,13 +333,87 @@ def _snapshots(folder):
     return sorted(snapshots, key=lambda path: (path.name == current, path.stat().st_mtime), reverse=True)
 
 
+def incomplete_copy(repo, folders):
+    """The folder with an incomplete copy of a model, or None. Use it if find_model finds no complete copy.
+
+    One in the Hugging Face cache comes first, because only that one can be resumed.
+    """
+    copies = [folder for folder in _folders_of(repo, folders)
+              if folder.name.startswith("models--") or (folder / "model_index.json").is_file()]
+    return min(copies, key=lambda folder: not folder.name.startswith("models--"), default=None)
+
+
 def download_dir(repo, model_dir, folders):
-    """Where to download a model: next to an unfinished copy, to reuse its files, or else in model_dir."""
-    cache_name = "models--" + repo.replace("/", "--")
+    """Where to download a model: next to an unfinished copy, to reuse its files, or else in model_dir.
+
+    None is the default folder of Hugging Face.
+    """
+    copy = incomplete_copy(repo, folders)
+    if copy is not None and copy.name.startswith("models--"):
+        return copy.parent
+    return None if model_dir is None else Path(model_dir)
+
+
+def find_incomplete(folders):
+    """Find incomplete models, and leftovers of downloads that were cut off. Nothing is deleted.
+
+    Only what is known to be incomplete is listed. A cached model in another format than diffusers can't be checked,
+    so of those only the leftover files are listed.
+
+    Parameters
+    ----------
+    folders : list
+        Folders from search_folders.
+
+    Returns
+    -------
+    list of dict
+        name, path (what can be deleted), gb (the space that frees) and reason.
+
+    """
+    found = []
+
+    def add(name, path, reason):
+        found.append({"name": name, "path": path, "gb": size_gb(path), "reason": reason})
+
     for folder in folders:
-        if folder.name.lower() == cache_name.lower():
-            return folder.parent
-    return Path(model_dir)
+        in_cache = folder.name.startswith("models--")
+        name, reason = folder.name, None
+        if in_cache:
+            name = folder.name.removeprefix("models--").replace("--", "/", 1)
+            leftovers = list(folder.glob("blobs/*.incomplete"))
+            versions = _snapshots(folder)
+            if not any(path.is_file() for version in versions for path in version.rglob("*")):
+                reason = "no finished files" if any(folder.glob("blobs/*")) else None
+        elif (folder / "model_index.json").is_file():
+            leftovers = list(folder.glob(".cache/huggingface/download/**/*.incomplete"))
+            versions = [folder]
+        else:
+            versions = []
+            leftovers = [path for path in folder.glob("*") if path.suffix in (".incomplete", ".part") and path.is_file()]
+        checked = [_missing_parts(version, parts) for version in versions if (parts := _components(version))]
+        if name.lower() == FILTER_ID and any(not _missing_parts(version, FILTER_PARTS) for version in versions):
+            checked = []  # cartoonize only downloads these parts
+        if checked and all(checked):
+            reason = "missing: " + ", ".join(checked[0])
+        if reason:
+            add(name, folder, reason)
+        else:
+            for path in leftovers:
+                add(name, path, "leftover of a download that was cut off")
+    return found
+
+
+def size_gb(path):
+    """Size of a file or folder in GB. Links are not counted, because deleting them frees nothing."""
+    files = [path] if path.is_file() else [Path(root) / file for root, _, names in os.walk(path) for file in names]
+    total = 0
+    for file in files:
+        try:
+            total += 0 if file.is_symlink() else file.stat().st_size
+        except OSError:  # removed in the meantime
+            continue
+    return total / 1e9
 
 
 # %% GPU memory and model lookup
@@ -386,19 +551,17 @@ class BlockedImage(Exception):
 
 
 def load_filter(model_dir=None):
-    """Load the content filter, from model_dir if it is there."""
+    """Load the content filter, from model_dir or the known folders if it is there."""
     from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionSafetyChecker
     from transformers import CLIPImageProcessor
 
     source, options = FILTER_ID, {}
-    if model_dir is not None:
-        folders = list_folders(model_dir)
-        parts = {"feature_extractor": "CLIPImageProcessor", "safety_checker": "StableDiffusionSafetyChecker"}
-        found, _ = find_model(FILTER_ID, folders, components=parts)
-        if found:
-            source = str(found)
-        else:
-            options["cache_dir"] = str(download_dir(FILTER_ID, model_dir, folders))
+    folders = search_folders(model_dir)
+    found, _ = find_model(FILTER_ID, folders, components=FILTER_PARTS)
+    if found:
+        source = str(found)
+    elif cache_dir := download_dir(FILTER_ID, model_dir, folders):
+        options["cache_dir"] = str(cache_dir)
     processor = CLIPImageProcessor.from_pretrained(source, subfolder="feature_extractor", **options)
     checker = StableDiffusionSafetyChecker.from_pretrained(source, subfolder="safety_checker", **options)
     return processor, checker.eval()
