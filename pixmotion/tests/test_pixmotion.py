@@ -278,7 +278,7 @@ class TestMethods(unittest.TestCase):
         self.assertEqual((len(video.frames), video.fps, video.frames[0].size), (25, 24, (1280, 704)))
         video = self.model.text_image2video('fox', Image.new('RGB', (200, 100)), resolution=256, seconds=1)
         self.assertEqual(video.frames[0].size, (352, 192))
-        fig, axes = self.model.plot()
+        fig, axes = self.model.show()
         self.assertEqual(axes.size, 8)
 
     def test_cartoonize(self):
@@ -301,8 +301,8 @@ class TestMethods(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.model.cartoonize(photo, **wrong)
 
-    def test_plot_without_results(self):
-        self.assertIsNone(pixmotion().plot())
+    def test_show_without_results(self):
+        self.assertIsNone(pixmotion().show())
 
     def test_save(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -30,7 +30,7 @@ snapshot_download('Qwen/Qwen-Image-2.1', cache_dir=model_dir)
 from pixmotion import pixmotion
 model = pixmotion(model='flux2-klein-4b', video_model='wan2.2-5b', model_dir=model_dir)
 fox = model.text2image('A red fox in the snow', seed=42)[0]
-model.plot()
+model.show()
 fox.save('d:/temp/fox.png')
 
 # %% Text and image to image
@@ -39,20 +39,20 @@ night.save('d:/temp/fox_night.png')
 
 # %%
 model.cartoonize(fox, style='all', strength=0.7)
-model.plot()
+model.show()
 model.save('d:/temp/fox_cartoon.png')
 
 # %% Text to video
 model.text2video('A red fox runs through the snow', seconds=3).save('d:/temp/fox.mp4')
 
 # %% Text and image to video
-model.text_image2video('The fox makes a jump to catch a rabbit in the snow', fox, seconds=3).save('d:/temp/fox_moves.mp4')
-model.plot()
+model.text_image2video('The fox makes a jump to catch a rabbit in the snow', fox, seconds=10).save('d:/temp/fox_moves.mp4')
+model.show()
 
 # %% Cartoon
 flowers = model.import_example('flowers')
 model.cartoonize(flowers[0], style='all')
-model.plot()
+model.show()
 
 # %% Free the GPU memory
 model.unload()

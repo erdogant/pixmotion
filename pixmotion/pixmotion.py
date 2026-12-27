@@ -59,7 +59,7 @@ class pixmotion():
         >>> model = pixmotion(model='flux2-klein-4b', model_dir='D:/models/pixmotion')
         >>> fox = model.text2image('A red fox in the snow', seed=42)[0]
         >>> night = model.text_image2image('Make it night time', fox)[0]
-        >>> model.plot()
+        >>> model.show()
         >>> model.save('fox_night.png')
         >>> model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 
@@ -468,7 +468,7 @@ class pixmotion():
             print()
         print("You can also use the Hugging Face id of another diffusers model.")
 
-    def plot(self, figsize=None):
+    def show(self, figsize=None):
         """Show the last images, or up to 8 frames of the last video.
 
         Returns
@@ -477,7 +477,7 @@ class pixmotion():
 
         """
         if not self.results:
-            logger.warning("Nothing to plot yet. Create an image or video first.")
+            logger.warning("Nothing to show yet. Create an image or video first.")
             return None
         import matplotlib.pyplot as plt
 

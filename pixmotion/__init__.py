@@ -10,7 +10,7 @@ from pixmotion.pixmotion import pixmotion
 
 __author__ = 'Erdogan Taskesen'
 __email__ = 'erdogant@gmail.com'
-__version__ = '0.1.0'
+__version__ = '0.1.1'
 
 # Setup package-level logger
 _logger = logging.getLogger('pixmotion')
@@ -37,7 +37,7 @@ Example
 >>> from pixmotion import pixmotion
 >>> model = pixmotion()
 >>> model.text2image("A red fox in the snow")[0].save("fox.png")
->>> model.plot()
+>>> model.show()
 
 References
 ----------
