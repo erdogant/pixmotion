@@ -89,17 +89,49 @@ class TestFindModel(unittest.TestCase):
 
     def test_unfinished_download(self):
         folder = self.cached()
-        blobs = folder.parent.parent / 'blobs'
-        blobs.mkdir()
-        (blobs / '123.4f.incomplete').touch()
+        weights = folder / 'unet' / 'diffusion_pytorch_model.safetensors'
+        weights.rename(self.root / 'later')
         self.assertIsNone(self.find()[0])
         # Its files are reused: the download goes to the same place, not in the folder where the cache keeps its locks.
         (self.root / '.locks' / 'models--some-org--Tiny-Model').mkdir(parents=True)
         folders = utils.list_folders(self.root)
         self.assertEqual(utils.download_dir(REPO, self.root, folders), self.root / 'x' / 'hub')
-        # Once the file is there, its leftover doesn't matter.
-        (blobs / '123').touch()
+        (self.root / 'later').rename(weights)
         self.assertEqual(self.find()[0], folder)
+
+    def test_leftovers(self):
+        folder = self.cached()
+        blobs = folder.parents[1] / 'blobs'
+        blobs.mkdir()
+        # The leftover has no finished file next to it: Windows moves that one into the snapshot, or it isn't needed.
+        leftover, finished = blobs / '123.4f.incomplete', blobs / '456'
+        leftover.write_bytes(b'0' * 10)
+        finished.touch()
+        model = pixmotion(model=REPO, model_dir=self.root)
+        self.assertEqual(model.find_model(), folder)
+        self.assertEqual(model._locate(REPO, {}), (str(folder), {}))
+        with self.assertLogs('pixmotion', 'INFO') as logs:
+            model._report_leftovers(REPO)
+        self.assertIn('remove_leftovers', logs.output[-1])
+        # Nothing is removed while the model is incomplete.
+        weights = folder / 'unet' / 'diffusion_pytorch_model.safetensors'
+        weights.rename(self.root / 'later')
+        self.assertEqual(model.remove_leftovers(), [])
+        self.assertTrue(leftover.exists())
+        (self.root / 'later').rename(weights)
+        self.assertEqual(model.remove_leftovers(), [leftover])
+        self.assertFalse(leftover.exists())
+        self.assertTrue(finished.exists())
+        self.assertEqual(model.find_model(), folder)
+        self.assertEqual(model.remove_leftovers(), [])
+
+    def test_leftovers_in_plain_folder(self):
+        folder = make_model(self.root / 'Tiny-Model')
+        leftover = folder / '.cache' / 'huggingface' / 'download' / 'unet' / 'abc.incomplete'
+        leftover.parent.mkdir(parents=True)
+        leftover.touch()
+        self.assertEqual(pixmotion(model_dir=self.root).remove_leftovers(REPO), [leftover])
+        self.assertTrue(folder.is_dir())
 
     def test_missing_or_cut_off_weights(self):
         weights = self.cached() / 'unet' / 'diffusion_pytorch_model.safetensors'
