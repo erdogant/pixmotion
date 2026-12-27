@@ -13,9 +13,13 @@ model.models()
 
 # %% Download a new model, such as Qwen-Image-2.1 (33 GB)
 from pixmotion import pixmotion
-model = pixmotion(model='qwen-2.1', model_dir=model_dir)
+
+model = pixmotion(model='flux2-klein-4b', model_dir=model_dir)
+model.find_model()
+
+model = pixmotion(model='Qwen/Qwen-Image-2.1-Turbo', model_dir=model_dir)
 # The folder if the model is already there, or None
-print(model.find_model())
+model.find_model()
 # Download what is missing into model_dir, and load the model. After an interruption, run it again to resume.
 model.load()
 
