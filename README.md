@@ -53,7 +53,7 @@ model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 | `find_model` | Check whether a model is already on disk. |
 | `incomplete_models` | Show incomplete models and leftover files that you can delete. |
 | `remove_leftovers` | Remove the leftover download files of a complete model. |
-| `plot` | Show the last images, or frames of the last video. |
+| `show` | Show the last images, or frames of the last video. |
 | `unload` | Free the GPU memory. |
 
 ---
@@ -111,7 +111,7 @@ hf download Qwen/Qwen-Image-2.1 --cache-dir D:/models
 ```python
 fox = model.text2image('A red fox in the snow', seed=42)[0]
 night = model.text_image2image('Make it night time', fox)[0]
-model.plot()
+model.show()
 model.save('night.png')
 ```
 
@@ -133,7 +133,7 @@ Videos have no sound, and the models are made for clips of about 5 seconds.
 
 ```python
 model.cartoonize('photo.png', style='all')
-model.plot()
+model.show()
 model.save('cartoon.png')   # cartoon_anime.png, cartoon_comic.png, ...
 ```
 
