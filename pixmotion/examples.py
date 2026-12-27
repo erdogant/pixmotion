@@ -7,6 +7,21 @@ from pixmotion import pixmotion
 model = pixmotion(model='flux2-klein-4b', video_model='wan2.2-5b', model_dir=None)
 model.models()
 
+# %% Download a new model, such as Qwen-Image-2.1 (33 GB)
+from pixmotion import pixmotion
+model = pixmotion(model='qwen-2.1', model_dir=model_dir)
+# The folder if the model is already there, or None
+print(model.find_model())
+# Download what is missing into model_dir, and load the model. After an interruption, run it again to resume.
+model.load()
+
+# %% Download any other model in diffusers format with its Hugging Face id (this one is 33 GB)
+# model.load('Tongyi-MAI/Z-Image-Turbo')
+
+# %% Only download, without loading the model (this also works without a GPU)
+from huggingface_hub import snapshot_download
+snapshot_download('Qwen/Qwen-Image-2.1', cache_dir=model_dir)
+
 # %% Text to image
 from pixmotion import pixmotion
 model = pixmotion(model='flux2-klein-4b', video_model='wan2.2-5b', model_dir=model_dir)
