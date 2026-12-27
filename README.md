@@ -50,6 +50,8 @@ model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 | `text_image2video` | Bring an image to life with a text prompt. |
 | `cartoonize` | Redraw a picture as a cartoon, in a fixed set of styles and with a content filter. |
 | `models` | List the models, and which ones fit on your GPU. |
+| `find_model` | Check whether a model is already on disk. |
+| `incomplete_models` | Show incomplete models and leftover files that you can delete. |
 | `plot` | Show the last images, or frames of the last video. |
 | `unload` | Free the GPU memory. |
 
@@ -79,7 +81,7 @@ The last line should print `2.16.0+cu132 True`. If it prints `False`, update you
 ```python
 from pixmotion import pixmotion
 
-# See which models fit on your GPU, and which ones are already in model_dir
+# See which models fit on your GPU, and which ones are already on disk
 model = pixmotion(model='flux2-klein-4b', model_dir='D:/models')
 model.models()
 ```
@@ -128,6 +130,8 @@ Use one `pixmotion` object, because each object holds its own model in memory. `
 
 ```bash
 pixmotion models --model-dir D:/models
+pixmotion find flux2-klein-4b --model-dir D:/models
+pixmotion incomplete
 pixmotion text2image "A red fox in the snow" -o fox.png --model flux2-klein-4b --model-dir D:/models
 pixmotion text_image2image "Make it night time" -i fox.png -o night.png
 pixmotion text2video "A red fox runs through the snow" -o fox.mp4
@@ -164,11 +168,31 @@ For a model that needs a login, accept its terms on its Hugging Face page and ru
 Set `model_dir` to the directory with your models. It is searched recursively before anything is downloaded:
 
 * A complete copy of the chosen model is used as it is. `pixmotion models --model-dir ...` shows which ones are found.
-* If the model is missing or its download was cut off, only the missing files are downloaded, into `model_dir`.
+* If the model is missing, it is downloaded into `model_dir`.
+* If its download was cut off, you get a message and the download is resumed. Finished files are kept, and a file that was
+  cut off halfway starts again. A plain folder (see below) can't be resumed, so then a new copy is downloaded.
+
+Without `model_dir`, these folders are searched, and downloads go into the Hugging Face cache:
+
+| App | Folder |
+|---|---|
+| Hugging Face | the cache, also if you moved it with `HF_HOME` or `HF_HUB_CACHE` |
+| ComfyUI | the shared models folder of Comfy Desktop (on Windows on any drive), its installs, and `ComfyUI/models` in your home or Documents folder |
+| LM Studio | the folder chosen in its settings, or `.lmstudio/models` |
+| Stability Matrix | `Models` in its data folder |
+| InvokeAI | `invokeai/models`, or the folder in `INVOKEAI_ROOT` |
+
+Check whether a model is there, or find what you can delete to free space:
+
+```python
+model.find_model('flux2-klein-4b')   # the folder, or None
+model.incomplete_models()            # shows folders and sizes, deletes nothing
+```
 
 Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
-the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`). Single-file checkpoints are not used.
-For a folder with another name, pass its path as `model`. Without `model_dir`, the Hugging Face cache is used.
+the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`).
+For a folder with another name, pass its path as `model`. Single files, such as the `.safetensors` checkpoints of ComfyUI and the
+`.gguf` files of LM Studio, are not used.
 
 ---
 

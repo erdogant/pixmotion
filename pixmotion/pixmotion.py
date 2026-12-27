@@ -47,7 +47,8 @@ class pixmotion():
             - 'auto': choose from the GPU memory and the model size
         model_dir : str, default=None
             Directory for the models. It is searched recursively, and a complete model that is already there is used
-            without downloading. Other models are downloaded into it. None uses the Hugging Face cache.
+            without downloading. Other models are downloaded into it. None searches the folders of the Hugging Face
+            cache, ComfyUI, LM Studio, Stability Matrix and InvokeAI, and downloads into the Hugging Face cache.
 
         Returns
         -------
@@ -373,8 +374,79 @@ class pixmotion():
 
             torch.cuda.empty_cache()
 
+    def find_model(self, model=None, model_dir=None):
+        """Check whether a model is already on disk. Nothing is downloaded.
+
+        Parameters
+        ----------
+        model : str
+            A name from pixmotion().models(), a Hugging Face id, or a local folder. None uses the choice made at
+            initialization.
+        model_dir : str
+            Directory to search recursively. None uses the choice made at initialization, and if that is None too,
+            the known folders of the Hugging Face cache, ComfyUI, LM Studio, Stability Matrix and InvokeAI.
+
+        Returns
+        -------
+        Path of the folder with a complete copy, or None. An incomplete copy is reported in a message.
+
+        Examples
+        --------
+        >>> model = pixmotion(model_dir='D:/models')
+        >>> model.find_model('flux2-klein-4b')
+
+        """
+        preset = utils.preset(model or self.model)
+        repo = preset["repo"]
+        if Path(repo).is_dir():
+            parts = utils._components(Path(repo))
+            return Path(repo) if parts and not utils._missing_parts(Path(repo), parts) else None
+        folders = self._folders(model_dir)
+        found, _ = utils.find_model(repo, folders, preset.get("load", {}).get("variant"))
+        if found:
+            logger.info(f"{repo} is in {found}")
+            return found
+        copy = utils.incomplete_copy(repo, folders)
+        logger.info(f"{repo} is incomplete in {copy}" if copy else f"{repo} was not found.")
+        return None
+
+    def incomplete_models(self, model_dir=None):
+        """Show incomplete models and leftover download files that you can delete to free space.
+
+        Nothing is deleted. Don't delete anything while a download is running.
+
+        Parameters
+        ----------
+        model_dir : str
+            Directory to search recursively. See find_model.
+
+        Returns
+        -------
+        list of dict with the name, path, gb and reason of each one.
+
+        """
+        found = utils.find_incomplete(self._folders(model_dir))
+        if model_dir is None and self.model_dir is None:
+            from huggingface_hub import constants
+
+            xet = Path(constants.HF_XET_CACHE)
+            if xet.is_dir() and (size := utils.size_gb(xet)):
+                found.append({"name": "Hugging Face download cache", "path": xet, "gb": size, "reason": "temporary files"})
+        if not found:
+            print("No incomplete models or leftover files found.")
+            return found
+        found.sort(key=lambda item: item["gb"], reverse=True)
+        for item in found:
+            print(f"{item['gb']:>7.2f} GB  {item['name']} ({item['reason']})\n{'':12}{item['path']}")
+        print(f"\nYou can delete these by hand to free {sum(item['gb'] for item in found):.2f} GB. Nothing was deleted.")
+        print("Close programs that are downloading first. To finish a model instead, use it again.")
+        if any(item["path"].name.startswith("models--") for item in found):
+            print("For a models--... folder, 'hf cache rm' also frees weights that are stored in the shared blobs folder next "
+                  "to it. Never delete that blobs folder itself, because other models use it.")
+        return found
+
     def models(self):
-        """List the models, how each one fits on this GPU, and which ones are in model_dir."""
+        """List the models, how each one fits on this GPU, and which ones are on disk."""
         gpu = utils.gpu_gb()
         folders = self._folders()
         if gpu:
@@ -384,18 +456,15 @@ class pixmotion():
         else:
             print("GPU: none found\n")
         for title, video in (("Image models", False), ("Video models", True)):
-            found_title = f"{'on disk':<9}" if self.model_dir else ""
-            print(f"{title:<16}{'download':<10}{found_title}{'this GPU':<11}notes")
+            print(f"{title:<16}{'download':<10}{'on disk':<9}{'this GPU':<11}notes")
             for name, m in utils.MODELS.items():
                 if m.get("video", False) != video:
                     continue
                 mode = utils.best_mode(gpu, m["total"], m["largest"], m.get("working", utils.WORKING_GB)) if gpu else "-"
                 size = f"{m.get('download', m['total']):.0f} GB"
-                found = ""
-                if self.model_dir:
-                    path, _ = utils.find_model(m["repo"], folders, m.get("load", {}).get("variant"))
-                    found = f"{'yes' if path else 'no':<9}"
-                print(f"{name:<16}{size:<10}{found}{mode or 'too large':<11}{m['note']}")
+                path, _ = utils.find_model(m["repo"], folders, m.get("load", {}).get("variant"))
+                found = "yes" if path else "partial" if utils.incomplete_copy(m["repo"], folders) else "no"
+                print(f"{name:<16}{size:<10}{found:<9}{mode or 'too large':<11}{m['note']}")
             print()
         print("You can also use the Hugging Face id of another diffusers model.")
 
@@ -451,14 +520,17 @@ class pixmotion():
         """
         return dz.get(data=data, url=url, sep=sep)
 
-    def _folders(self):
-        """The folders in model_dir, or an empty list."""
-        return utils.list_folders(self.model_dir) if self.model_dir else []
+    def _folders(self, model_dir=None):
+        """All folders in model_dir, or in the known folders of other apps without one."""
+        model_dir = self.model_dir if model_dir is None else Path(model_dir).expanduser()
+        if model_dir is not None and not model_dir.is_dir():
+            logger.warning(f"{model_dir} does not exist.")
+        return utils.search_folders(model_dir)
 
     def _locate(self, repo, load_options):
-        """Use a complete copy in model_dir, or else download into it. Returns the source and the load options."""
+        """Use a complete copy on disk, or else finish or start the download. Returns the source and the load options."""
         load_options = dict(load_options)
-        if self.model_dir is None or Path(repo).exists():
+        if Path(repo).exists():
             return repo, load_options
         folders = self._folders()
         found, variant = utils.find_model(repo, folders, load_options.get("variant"))
@@ -468,8 +540,18 @@ class pixmotion():
             if variant:
                 load_options["variant"] = variant
             return str(found), load_options
-        load_options["cache_dir"] = str(utils.download_dir(repo, self.model_dir, folders))
-        logger.info(f"{repo} is not complete in {self.model_dir}. Downloading what is missing to {load_options['cache_dir']}")
+        cache_dir = utils.download_dir(repo, self.model_dir, folders)
+        if cache_dir:
+            load_options["cache_dir"] = str(cache_dir)
+        copy = utils.incomplete_copy(repo, folders)
+        target = cache_dir or "the Hugging Face cache"
+        if copy is None:
+            logger.info(f"{repo} was not found. Downloading it to {target}")
+        elif copy.name.startswith("models--"):
+            logger.warning(f"Incomplete model found: {copy}. Resuming the download. Files that are finished are kept.")
+        else:
+            logger.warning(f"Incomplete model found: {copy}. It can't be resumed, so a new copy is downloaded to {target}. "
+                           "Run incomplete_models() to see what you can delete.")
         return repo, load_options
 
     def _run(self, pipe, model, prompt, steps, seed, options):
@@ -547,7 +629,8 @@ def main(argv=None):
         return skills_install.main(argv)
 
     folder = argparse.ArgumentParser(add_help=False)
-    folder.add_argument("--model-dir", help="search this directory for models, and download into it (default: the Hugging Face cache)")
+    folder.add_argument("--model-dir", help="search this directory for models, and download into it (default: search the folders of "
+                        "known apps, and download into the Hugging Face cache)")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("prompt")
     common.add_argument("-m", "--model", help="a name from 'models', or a Hugging Face id")
@@ -566,6 +649,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="pixmotion", description="Create and edit images, and make short videos")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("models", parents=[folder], help="list the models and what fits on this GPU")
+    find = commands.add_parser("find", parents=[folder], help="check whether a model is already on disk")
+    find.add_argument("model", help="a name from 'models', or a Hugging Face id")
+    commands.add_parser("incomplete", parents=[folder], help="show incomplete models and leftovers that you can delete")
     t2i = commands.add_parser("text2image", parents=[folder, common, for_images], help="text to image")
     t2i.add_argument("--width", type=int, default=1024)
     t2i.add_argument("--height", type=int, default=1024)
@@ -596,6 +682,15 @@ def main(argv=None):
     model = pixmotion(model_dir=args.model_dir)
     if args.command == "models":
         model.models()
+        return
+    if args.command == "find":
+        path = model.find_model(args.model)
+        if path is None:
+            raise SystemExit(f"{args.model} has no complete copy on disk.")
+        print(path)
+        return
+    if args.command == "incomplete":
+        model.incomplete_models()
         return
     if args.command == "cartoonize":
         try:

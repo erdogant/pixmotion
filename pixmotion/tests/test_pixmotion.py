@@ -128,7 +128,103 @@ class TestFindModel(unittest.TestCase):
         self.assertEqual(model._locate(REPO, {'variant': 'fp16'}), (REPO, {'variant': 'fp16', 'cache_dir': str(self.root)}))
         folder = self.cached()
         self.assertEqual(model._locate(REPO, {'variant': 'fp16'}), (str(folder), {}))
-        self.assertEqual(pixmotion()._locate(REPO, {}), (REPO, {}))
+
+    def test_known_folders_without_model_dir(self):
+        with mock.patch.object(utils, 'known_model_dirs', return_value={self.root: 'ComfyUI'}):
+            model = pixmotion(model=REPO)
+            self.assertIsNone(model.find_model())
+            self.assertEqual(model._locate(REPO, {}), (REPO, {}))  # downloads into the Hugging Face cache
+            folder = self.cached()
+            self.assertEqual(model.find_model(), folder)
+            self.assertEqual(model._locate(REPO, {}), (str(folder), {}))
+            # An unfinished copy is resumed where it is.
+            (folder / 'unet' / 'diffusion_pytorch_model.safetensors').unlink()
+            with self.assertLogs('pixmotion', 'WARNING') as logs:
+                self.assertEqual(model._locate(REPO, {}), (REPO, {'cache_dir': str(self.root / 'x' / 'hub')}))
+            self.assertIn('Resuming', logs.output[0])
+
+    def test_find_model(self):
+        folder = make_model(self.root / 'deep' / 'down' / 'Tiny-Model')
+        model = pixmotion(model_dir=self.root / 'deep')
+        self.assertEqual(model.find_model(REPO), folder)
+        self.assertEqual(model.find_model(str(folder)), folder)
+        self.assertIsNone(model.find_model('sdxl'))
+        self.assertIsNone(model.find_model(REPO, model_dir=self.root / 'other'))
+        (folder / 'unet' / 'config.json').unlink()
+        with self.assertLogs('pixmotion', 'INFO') as logs:
+            self.assertIsNone(model.find_model(REPO))
+        self.assertIn('is incomplete in', logs.output[-1])
+        # A plain folder can't be resumed.
+        with self.assertLogs('pixmotion', 'WARNING') as logs:
+            self.assertEqual(model._locate(REPO, {})[1], {'cache_dir': str(self.root / 'deep')})
+        self.assertIn("can't be resumed", logs.output[0])
+
+    def test_incomplete_models(self):
+        def found():
+            return {item['path']: item['reason'] for item in pixmotion(model_dir=self.root).incomplete_models()}
+
+        folder = self.cached(weights=['diffusion_pytorch_model.fp16.safetensors'])
+        plain = make_model(self.root / 'Other')
+        cache = folder.parents[1]
+        self.assertEqual(found(), {})
+        # A leftover next to a complete model: only the leftover can go.
+        (cache / 'blobs').mkdir()
+        leftover = cache / 'blobs' / '123.4f.incomplete'
+        leftover.write_bytes(b'0' * 10)
+        self.assertEqual(list(found()), [leftover])
+        # Models with missing parts.
+        (folder / 'unet' / 'diffusion_pytorch_model.fp16.safetensors').unlink()
+        (plain / 'scheduler' / 'scheduler_config.json').unlink()
+        self.assertEqual(found(), {cache: 'missing: unet', plain: 'missing: scheduler'})
+        # Another format can't be checked, so the folder itself is never listed.
+        other = self.root / 'models--org--llm'
+        (other / 'snapshots' / 'abc').mkdir(parents=True)
+        (other / 'snapshots' / 'abc' / 'model.gguf').touch()
+        part = self.root / 'org' / 'llm' / 'model.gguf.part'
+        part.parent.mkdir(parents=True)
+        part.touch()
+        self.assertEqual(set(found()), {cache, plain, part})
+        self.assertTrue(cache.is_dir() and plain.is_dir() and part.is_file())  # nothing is deleted
+
+    def test_incomplete_models_keeps_content_filter(self):
+        folder = self.root / 'models--stable-diffusion-v1-5--stable-diffusion-v1-5' / 'snapshots' / 'abc'
+        for part in utils.FILTER_PARTS:
+            (folder / part).mkdir(parents=True)
+            (folder / part / 'config.json').write_text('{}')
+        write_weights(folder / 'safety_checker' / 'model.safetensors')
+        (folder / 'model_index.json').write_text(json.dumps(PARTS))
+        self.assertEqual(utils.find_incomplete(utils.list_folders(self.root)), [])
+
+
+class TestKnownFolders(unittest.TestCase):
+
+    def test_known_model_dirs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            expected = {
+                home / 'ComfyUI-Shared' / 'models': 'ComfyUI',
+                home / 'ComfyUI-Installs' / 'main' / 'ComfyUI' / 'models': 'ComfyUI',
+                home / 'chosen' / 'models': 'ComfyUI',
+                home / 'lm': 'LM Studio',
+                home / 'matrix' / 'Models': 'Stability Matrix',
+                home / 'invokeai' / 'models': 'InvokeAI',
+            }
+            for path in expected:
+                path.mkdir(parents=True)
+            settings = {
+                home / '.lmstudio' / 'settings.json': {'downloadsFolder': str(home / 'lm')},
+                home / 'roaming' / 'ComfyUI' / 'config.json': {'basePath': str(home / 'chosen')},
+                home / 'roaming' / 'StabilityMatrix' / 'library.json': {'LibraryPath': str(home / 'matrix')},
+            }
+            for path, content in settings.items():
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps(content))
+            env = {'APPDATA': str(home / 'roaming'), 'LOCALAPPDATA': str(home / 'local')}
+            with mock.patch.object(Path, 'home', return_value=home), mock.patch.dict(os.environ, env):
+                found = utils.known_model_dirs()
+                self.assertEqual({path: app for path, app in found.items() if home in path.parents}, expected)
+                (home / '.lmstudio' / 'settings.json').write_text('not json')
+                self.assertNotIn(home / 'lm', utils.known_model_dirs())
 
 
 class TestUtils(unittest.TestCase):
@@ -229,6 +325,14 @@ class TestPackage(unittest.TestCase):
             with mock.patch.object(pixmotion, 'cartoonize', return_value=[image]):
                 main(['cartoonize', '-i', 'photo.png', '--output-folder', f'{folder}/out'])
             self.assertEqual(len(list(Path(folder, 'out').glob('cartoon_comic_*_s3.png'))), 1)
+
+    def test_command_line_find(self):
+        with tempfile.TemporaryDirectory() as folder:
+            make_model(Path(folder) / 'Tiny-Model')
+            main(['find', REPO, '--model-dir', folder])
+            main(['incomplete', '--model-dir', folder])
+            with self.assertRaises(SystemExit):
+                main(['find', 'sdxl', '--model-dir', folder])
 
     def test_skill_is_included(self):
         from pixmotion.skills_install import skill_path
