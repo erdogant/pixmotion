@@ -38,7 +38,7 @@ night = model.text_image2image('Make it night time', fox)[0]
 night.save('d:/temp/fox_night.png')
 
 # %%
-model.cartoonize(fox, style='all', strength=0.7)
+model.cartoonize(fox, style='all', strength=0.65)
 model.show()
 model.save('d:/temp/fox_cartoon.png')
 

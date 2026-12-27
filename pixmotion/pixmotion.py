@@ -363,6 +363,7 @@ class pixmotion():
             if hasattr(getattr(pipe, "vae", None), "enable_tiling"):
                 pipe.vae.enable_tiling()  # decode in tiles to limit the memory peak
         self.pipe, self._key = pipe, key
+        self._report_leftovers(model)
         return pipe
 
     def unload(self):
@@ -410,6 +411,46 @@ class pixmotion():
         logger.info(f"{repo} is incomplete in {copy}" if copy else f"{repo} was not found.")
         return None
 
+    def remove_leftovers(self, model=None, model_dir=None):
+        """Remove the leftover files of downloads that were cut off, for a model that is complete.
+
+        The model itself is not touched, and nothing is removed if it is incomplete. Don't use this while a
+        download is running.
+
+        Parameters
+        ----------
+        model, model_dir : str
+            See find_model.
+
+        Returns
+        -------
+        list of the paths that were removed.
+
+        Examples
+        --------
+        >>> model = pixmotion(model='flux2-klein-4b', model_dir='D:/models')
+        >>> model.load()
+        >>> model.remove_leftovers()
+
+        """
+        name = model or self.model
+        found = self.find_model(model, model_dir)
+        if found is None:
+            logger.warning(f"{name} has no complete copy on disk, so nothing was removed.")
+            return []
+        removed, gb = [], 0
+        for path in utils.leftover_files(utils.model_root(found)):
+            size = utils.size_gb(path)
+            try:
+                path.unlink()
+            except OSError as error:  # such as a file that is in use
+                logger.warning(f"Could not remove {path}: {error}")
+                continue
+            removed.append(path)
+            gb += size
+        logger.info(f"Removed {len(removed)} leftover file(s) of {name} ({gb:.2f} GB)." if removed else f"No leftover files of {name} were removed.")
+        return removed
+
     def incomplete_models(self, model_dir=None):
         """Show incomplete models and leftover download files that you can delete to free space.
 
@@ -440,6 +481,8 @@ class pixmotion():
             print(f"{item['gb']:>7.2f} GB  {item['name']} ({item['reason']})\n{'':12}{item['path']}")
         print(f"\nYou can delete these by hand to free {sum(item['gb'] for item in found):.2f} GB. Nothing was deleted.")
         print("Close programs that are downloading first. To finish a model instead, use it again.")
+        if any("leftover" in item["reason"] for item in found):
+            print("For a complete model, remove_leftovers('name of the model') removes its leftover files for you.")
         if any(item["path"].name.startswith("models--") for item in found):
             print("For a models--... folder, 'hf cache rm' also frees weights that are stored in the shared blobs folder next "
                   "to it. Never delete that blobs folder itself, because other models use it.")
@@ -594,6 +637,19 @@ class pixmotion():
                            "Run incomplete_models() to see what you can delete.")
         return repo, load_options
 
+    def _report_leftovers(self, model):
+        """Tell the user about leftover download files of a model that was just loaded."""
+        preset = utils.preset(model)
+        repo = preset["repo"]
+        found = Path(repo) if Path(repo).is_dir() else None
+        if found is None:
+            found, _ = utils.find_model(repo, self._folders(), preset.get("load", {}).get("variant"))
+        files = utils.leftover_files(utils.model_root(found)) if found else []
+        if files:
+            gb = sum(utils.size_gb(path) for path in files)
+            logger.info(f"{model} is complete, but {len(files)} leftover file(s) of an earlier download take up {gb:.2f} GB. "
+                        f"Remove them with remove_leftovers({model!r})")
+
     def _run(self, pipe, model, prompt, steps, seed, options):
         import torch
 
@@ -686,6 +742,8 @@ def main(argv=None):
     find = commands.add_parser("find", parents=[folder], help="check whether a model is already on disk")
     find.add_argument("model", help="a name from 'models', or a Hugging Face id")
     commands.add_parser("incomplete", parents=[folder], help="show incomplete models and leftovers that you can delete")
+    clean = commands.add_parser("clean", parents=[folder], help="remove the leftover download files of a complete model")
+    clean.add_argument("model", help="a name from 'models', or a Hugging Face id")
     t2i = commands.add_parser("text2image", parents=[folder, common, for_images], help="text to image")
     t2i.add_argument("--width", type=int, default=1024)
     t2i.add_argument("--height", type=int, default=1024)
@@ -720,6 +778,9 @@ def main(argv=None):
         if path is None:
             raise SystemExit(f"{args.model} has no complete copy on disk.")
         print(path)
+        return
+    if args.command == "clean":
+        model.remove_leftovers(args.model)
         return
     if args.command == "incomplete":
         model.incomplete_models()

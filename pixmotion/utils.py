@@ -299,9 +299,6 @@ def find_model(repo, folders, variant=None, components=None):
     """
     for folder in _folders_of(repo, folders):
         in_cache = folder.name.startswith("models--")
-        if in_cache and _is_unfinished(folder):
-            logger.info(f"{folder} holds an unfinished download of {repo}.")
-            continue
         for candidate in _snapshots(folder) if in_cache else [folder]:
             parts = components or _components(candidate)
             if not parts:
@@ -320,9 +317,15 @@ def _folders_of(repo, folders):
     return [folder for folder in folders if folder.name.lower() in names]
 
 
-def _is_unfinished(folder):
-    """True if a download was cut off. A leftover of a file that was completed later doesn't count."""
-    return any(not (path.parent / path.name.split(".")[0]).exists() for path in folder.glob("blobs/*.incomplete"))
+def leftover_files(folder):
+    """The partial files of downloads that were cut off, for a model folder. Hugging Face never uses them again."""
+    pattern = "blobs/*.incomplete" if folder.name.startswith("models--") else ".cache/huggingface/download/**/*.incomplete"
+    return [path for path in folder.glob(pattern) if path.is_file()]
+
+
+def model_root(path):
+    """The whole folder of a model that find_model found: for the Hugging Face cache, the one with all versions."""
+    return path.parents[1] if path.parent.name == "snapshots" else path
 
 
 def _snapshots(folder):
@@ -381,12 +384,12 @@ def find_incomplete(folders):
         name, reason = folder.name, None
         if in_cache:
             name = folder.name.removeprefix("models--").replace("--", "/", 1)
-            leftovers = list(folder.glob("blobs/*.incomplete"))
+            leftovers = leftover_files(folder)
             versions = _snapshots(folder)
             if not any(path.is_file() for version in versions for path in version.rglob("*")):
                 reason = "no finished files" if any(folder.glob("blobs/*")) else None
         elif (folder / "model_index.json").is_file():
-            leftovers = list(folder.glob(".cache/huggingface/download/**/*.incomplete"))
+            leftovers = leftover_files(folder)
             versions = [folder]
         else:
             versions = []
