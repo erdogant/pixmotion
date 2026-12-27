@@ -38,8 +38,9 @@ night = model.text_image2image('Make it night time', fox)[0]
 night.save('d:/temp/fox_night.png')
 
 # %%
-model.cartoonize(fox, style='all')
+model.cartoonize(fox, style='all', strength=0.7)
 model.plot()
+model.save('d:/temp/fox_cartoon.png')
 
 # %% Text to video
 model.text2video('A red fox runs through the snow', seconds=3).save('d:/temp/fox.mp4')
