@@ -1,5 +1,7 @@
+# ==============================================================================================
 # One command for a new, empty environment (Windows or Linux, NVIDIA GPU, Python 3.11 to 3.14):
-#   python -m pip install -r requirements-gpu.txt
+# python -m pip install -r requirements-gpu.txt
+# ==============================================================================================
 # The +cu132 versions make pip take the CUDA build of PyTorch, not the CPU-only one.
 --extra-index-url https://download.pytorch.org/whl/cu132
 
