@@ -56,7 +56,7 @@ class pixmotion():
         Examples
         --------
         >>> from pixmotion import pixmotion
-        >>> model = pixmotion(model='flux2-klein-4b', model_dir='D:/models')
+        >>> model = pixmotion(model='flux2-klein-4b', model_dir='D:/models/pixmotion')
         >>> fox = model.text2image('A red fox in the snow', seed=42)[0]
         >>> night = model.text_image2image('Make it night time', fox)[0]
         >>> model.plot()
