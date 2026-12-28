@@ -1,4 +1,5 @@
 model_dir = r'D:/pixmotion'
+model_dir = r'D:/REPOS\imageMaker\models'
 
 # %%
 from pixmotion import pixmotion
@@ -24,6 +25,15 @@ model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF', model
 model.find_model()
 model.load()
 model.remove_leftovers()
+
+# %%
+
+from pixmotion import pixmotion
+
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/pixmotion')
+model.models()   # now also lists the GGUF files it can use
+model.text2image('A red fox in the snow', seed=42)
+model.save('fox.png')
 
 # %% Download any other model in diffusers format with its Hugging Face id (this one is 33 GB)
 # model.load('Tongyi-MAI/Z-Image-Turbo')
