@@ -1,6 +1,7 @@
 """Tests that need no GPU and no download: the models are replaced by stand-ins."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ matplotlib.use('Agg')  # Use non-interactive backend for tests
 from PIL import Image
 
 import pixmotion as package
-from pixmotion import pixmotion, utils
+from pixmotion import cleanup, pixmotion, utils
 from pixmotion.pixmotion import main
 
 REPO = 'some-org/Tiny-Model'
@@ -181,7 +182,7 @@ class TestFindModel(unittest.TestCase):
         self.assertEqual(self.find('fp16'), (folder, 'fp16'))
 
     def test_locate(self):
-        model = pixmotion(model_dir=self.root)
+        model = pixmotion(model_dir=self.root, plain_files=False)
         self.assertEqual(model._locate(REPO, {'variant': 'fp16'}), (REPO, {'variant': 'fp16', 'cache_dir': str(self.root)}))
         folder = self.cached()
         self.assertEqual(model._locate(REPO, {'variant': 'fp16'}), (str(folder), {}))
@@ -202,7 +203,7 @@ class TestFindModel(unittest.TestCase):
             return {file.relative_to(path).as_posix() for file in path.rglob('*') if file.is_file()}
 
         def locate(variant='fp16', **kwargs):
-            return pixmotion(model_dir=folder.parent, plain_files=True)._locate(REPO, {'variant': variant}, **kwargs)
+            return pixmotion(model_dir=folder.parent)._locate(REPO, {'variant': variant}, **kwargs)
 
         settings = {'model_index.json', 'scheduler/scheduler_config.json', 'unet/config.json'}
         info = SimpleNamespace(siblings=[SimpleNamespace(rfilename=name) for name in names])
@@ -252,7 +253,7 @@ class TestFindModel(unittest.TestCase):
 
     def test_find_model(self):
         folder = make_model(self.root / 'deep' / 'down' / 'Tiny-Model')
-        model = pixmotion(model_dir=self.root / 'deep')
+        model = pixmotion(model_dir=self.root / 'deep', plain_files=False)
         self.assertEqual(model.find_model(REPO), folder)
         self.assertEqual(model.find_model(str(folder)), folder)
         self.assertIsNone(model.find_model('sdxl'))
@@ -301,6 +302,165 @@ class TestFindModel(unittest.TestCase):
         write_weights(folder / 'safety_checker' / 'model.safetensors')
         (folder / 'model_index.json').write_text(json.dumps(PARTS))
         self.assertEqual(utils.find_incomplete(utils.list_folders(self.root)), [])
+
+
+class TestOrganize(unittest.TestCase):
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.model = pixmotion(model_dir=self.root)
+        self.count = 0
+
+    def cache(self, repo, source, revision='abc', shared=False):
+        """Move the files of a folder into the layout of the Hugging Face cache, with or without the shared blobs."""
+        folder = self.root / ('models--' + repo.replace('/', '--'))
+        (self.root / '.locks' / folder.name).mkdir(parents=True, exist_ok=True)
+        (self.root / 'CACHEDIR.TAG').touch()
+        (folder / 'blobs').mkdir(parents=True, exist_ok=True)
+        for path in [path for path in source.rglob('*') if path.is_file()]:
+            self.count += 1
+            blob = folder / 'blobs' / f'etag{self.count}'
+            link = folder / 'snapshots' / revision / path.relative_to(source)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            path.rename(blob)
+            try:
+                if shared:
+                    self.share(blob)
+                link.symlink_to(os.path.relpath(blob, link.parent))
+            except OSError:  # Windows without developer mode: the cache then has no links
+                blob.rename(link)
+        return folder
+
+    def share(self, blob, name=None):
+        name = name or f'{self.count:064x}'
+        data = self.root / 'blobs' / name[:2] / name
+        data.parent.mkdir(parents=True, exist_ok=True)
+        (self.root / 'blobs' / cleanup.SHARED_MARKER).write_text('1')
+        if not data.exists():
+            (self.root / 'probe').symlink_to(blob)  # fails before anything is moved
+            (self.root / 'probe').unlink()
+            blob.rename(data)
+            data.with_name(f'{name}.refs').touch()
+        blob.unlink(missing_ok=True)
+        blob.symlink_to(os.path.relpath(data, blob.parent))
+        return data
+
+    def make(self, name='source'):
+        return make_model(self.root / 'temp' / name)
+
+    def names(self):
+        return {path.name for path in self.root.iterdir()} - {'temp'}
+
+    def test_organize(self):
+        for shared in (False, True):
+            with self.subTest(shared=shared):
+                self.cache(REPO, self.make(f'model{shared}'), shared=shared)
+                source = self.root / 'temp' / f'gguf{shared}'
+                content = write_gguf(source / 'sub' / 'wan.gguf', WAN).read_bytes()
+                (source / 'README.md').write_text('x')
+                cached = self.cache('org/Wan-GGUF', source, shared=shared)
+                # The file has a normal name already, as a hard link, like after an earlier version.
+                os.link((cached / 'snapshots' / 'abc' / 'sub' / 'wan.gguf').resolve(), self.root / 'wan.gguf')
+                before = {str(path) for path in self.root.rglob('*')}
+                plan = self.model.organize()
+                self.assertEqual({item['action'] for item in plan}, {'convert'})
+                self.assertEqual({str(path) for path in self.root.rglob('*')}, before)  # nothing is changed
+                self.model.organize(apply=True)
+                self.assertEqual(self.names(), {'Tiny-Model', 'wan.gguf'})
+                self.assertEqual((self.root / 'wan.gguf').read_bytes(), content)
+                self.assertEqual(self.model.find_model(REPO), self.root / 'Tiny-Model')
+                self.assertEqual(self.model.find_model('wan.gguf'), self.root / 'wan.gguf')
+                self.assertFalse(any(path.is_symlink() for path in self.root.rglob('*')))
+                self.assertEqual(self.model.organize(), [])
+                (self.root / 'Tiny-Model').rename(self.root / 'temp' / f'old{shared}')
+                (self.root / 'wan.gguf').unlink()
+
+    def test_other_models_keep_their_data(self):
+        self.cache(REPO, self.make(), shared=True)
+        llm = self.root / 'temp' / 'llm'
+        write_gguf(llm / 'llm.gguf', {'x': (1, 1)})
+        write_weights(llm / 'model.safetensors')
+        kept = self.cache('org/llm', llm, shared=True)
+        try:
+            unused = self.root / 'temp' / 'unused'
+            unused.write_bytes(b'0' * 10)
+            link, unused = unused, self.share(unused, 'f' * 64)
+            link.unlink()
+            # A file that both models share.
+            other = next(path for path in (self.root / 'models--some-org--Tiny-Model' / 'blobs').iterdir()
+                         if path.resolve().read_bytes() == (kept / 'snapshots' / 'abc' / 'model.safetensors').read_bytes())
+            shared = other.resolve()
+            (kept / 'blobs' / 'extra').symlink_to(shared)
+        except OSError:
+            self.skipTest('no links on this computer')
+        content = {path: path.read_bytes() for path in kept.rglob('*') if path.is_file()}
+        plan = {item['name']: item['action'] for item in self.model.organize(apply=True)}
+        self.assertEqual(plan, {REPO: 'convert', 'org/llm': 'keep'})
+        self.assertEqual({path: path.read_bytes() for path in kept.rglob('*') if path.is_file()}, content)
+        self.assertTrue(shared.is_file())
+        self.assertFalse(unused.exists())
+        self.assertEqual(self.names(), {'Tiny-Model', 'models--org--llm', 'blobs', '.locks', 'CACHEDIR.TAG'})
+        self.assertEqual(self.model.find_model(REPO), self.root / 'Tiny-Model')
+
+    def test_conflicts_and_failures(self):
+        cached = self.cache(REPO, self.make())
+        # Without space for a copy, nothing is removed.
+        with mock.patch('os.link', side_effect=OSError), mock.patch('shutil.copyfile', side_effect=OSError('No space')):
+            self.model.organize(apply=True)
+        self.assertEqual(self.model.find_model(REPO), cached / 'snapshots' / 'abc')
+        # A drive without hard links gets a copy. An unfinished folder is completed, also if it was moved.
+        moved = make_model(self.root / 'mine' / 'Tiny-Model', weights=())
+        with mock.patch('os.link', side_effect=OSError):
+            self.model.organize(apply=True)
+        self.assertFalse(cached.exists())
+        self.assertEqual(self.model.find_model(REPO), moved)
+        # A copy with other weights under the same name is not replaced, also if it has the same size.
+        for size, action in ((9, 'keep'), (8, 'convert')):
+            source = self.make(f'size{size}')
+            write_weights(source / 'unet' / 'diffusion_pytorch_model.safetensors', size)
+            if size == 8:
+                weights = source / 'unet' / 'diffusion_pytorch_model.safetensors'
+                weights.write_bytes(weights.read_bytes()[:-1] + b'x')
+            cached = self.cache(REPO, source, revision=f'size{size}')
+            self.assertEqual([item['action'] for item in self.model.organize(apply=True)], [action])
+            self.assertTrue(cached.is_dir())
+            shutil.rmtree(cached)
+        # Two models with the same name, and a download without finished files.
+        self.cache('a/Same', self.make('a'))
+        self.cache('b/Same', self.make('b'))
+        (self.root / 'models--c--none' / 'blobs').mkdir(parents=True)
+        (self.root / 'models--c--none' / 'blobs' / '1.incomplete').touch()
+        plan = {item['name']: item['action'] for item in self.model.organize(apply=True)}
+        self.assertEqual(sorted(plan.values()), ['convert', 'keep', 'remove'])
+        self.assertFalse((self.root / 'models--c--none').exists())
+
+    def test_refuses(self):
+        with self.assertRaisesRegex(ValueError, 'model_dir'):
+            pixmotion().organize()
+        self.cache(REPO, self.make())
+        with mock.patch('huggingface_hub.constants.HF_HUB_CACHE', str(self.root)), self.assertRaisesRegex(ValueError, 'other programs'):
+            self.model.organize(apply=True)
+
+    def test_older_version(self):
+        self.cache(REPO, self.make('old'), revision='old')
+        new = self.make('new')
+        (new / 'scheduler' / 'scheduler_config.json').unlink()  # the newest one is not complete
+        folder = self.cache(REPO, new, revision='new')
+        (folder / 'refs').mkdir()
+        (folder / 'refs' / 'main').write_text('new')
+        self.model.organize(apply=True)
+        self.assertEqual(self.model.find_model(REPO), self.root / 'Tiny-Model')
+
+    def test_command_line(self):
+        self.cache(REPO, self.make())
+        main(['organize', '--model-dir', str(self.root)])
+        self.assertNotIn('Tiny-Model', self.names())
+        main(['organize', '--model-dir', str(self.root), '--apply'])
+        self.assertEqual(self.names(), {'Tiny-Model'})
+        with self.assertRaises(SystemExit):
+            main(['organize'])
 
 
 class TestGguf(unittest.TestCase):
@@ -358,7 +518,7 @@ class TestGguf(unittest.TestCase):
             return str(write_gguf(Path(local_dir) / name, WAN))
 
         def use(name):
-            return pixmotion(model_dir=self.root, plain_files=True)._preset(name)['gguf']
+            return pixmotion(model_dir=self.root)._preset(name)['gguf']
 
         with mock.patch('huggingface_hub.hf_hub_download', side_effect=fake_download) as download:
             # The file gets its own name, without the folders of the repo.
@@ -371,35 +531,6 @@ class TestGguf(unittest.TestCase):
             download.assert_called_once()
         with self.assertRaisesRegex(ValueError, 'model_dir'):
             pixmotion(plain_files=True)
-
-    def test_plain_file_from_cache(self):
-        blob = write_gguf(self.root / 'blobs' / '123', WAN)
-        cached = self.root / 'models--org--Wan-GGUF' / 'snapshots' / 'abc' / 'wan.gguf'
-        cached.parent.mkdir(parents=True)
-        try:
-            cached.symlink_to(blob)
-        except OSError:  # Windows without developer mode
-            blob.rename(cached)
-        content, name, target = cached.read_bytes(), 'org/Wan-GGUF/wan.gguf', self.root / 'wan.gguf'
-
-        def use(model):
-            return pixmotion(model_dir=self.root, plain_files=True)._preset(model)['gguf']
-
-        self.assertEqual(pixmotion(model_dir=self.root, plain_files=True).find_model(name), cached)  # only looks
-        self.assertEqual(use(str(cached)), cached)  # a path is used where it is
-        self.assertFalse(target.exists())
-        # Without space for a copy, the one in the cache is used.
-        with mock.patch('os.link', side_effect=OSError), mock.patch('shutil.copyfile', side_effect=OSError('No space')):
-            self.assertEqual(use(name), cached)
-        self.assertEqual([path for path in self.root.iterdir() if path.is_file()], [])
-        for link in (os.link, mock.Mock(side_effect=OSError)):  # on the same drive, and on another one
-            with mock.patch('os.link', link):
-                self.assertEqual(use(name), target)
-            self.assertFalse(target.is_symlink())
-            self.assertEqual(target.read_bytes(), content)
-            self.assertEqual([path for path in self.root.iterdir() if path.is_file()], [target])
-            self.assertEqual(use(name), target)  # comes before the one in the cache
-            target.unlink()
 
     def test_preset(self):
         write_gguf(self.root / 'wan.gguf', WAN)
@@ -447,7 +578,7 @@ class TestGguf(unittest.TestCase):
             with self.assertRaises(ValueError):
                 chosen(quant='Q5_K_M')
             with mock.patch('huggingface_hub.hf_hub_download', return_value=write_gguf(self.root / 'x' / 'new.gguf', FLUX2)) as download:
-                pixmotion(model=repo, model_dir=self.root)._preset(repo)
+                pixmotion(model=repo, model_dir=self.root, plain_files=False)._preset(repo)
             self.assertEqual(download.call_args.args, (repo, 'flux-2-klein-4b-Q8_0.gguf'))
             # A version on disk that fits is used, also without a connection.
             path = write_gguf(self.root / 'models--org--FLUX.2-klein-4B-GGUF' / 'snapshots' / 'abc' / 'flux-2-klein-4b-Q4_K_M.gguf', FLUX2)
