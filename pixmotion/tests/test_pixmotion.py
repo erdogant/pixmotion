@@ -464,6 +464,44 @@ class TestGguf(unittest.TestCase):
             with self.assertRaises(ValueError):
                 chosen()
 
+    def test_versions_of_any_name(self):
+        names = [f'flux-2-klein-4b-{version}.gguf' for version in ('Q2_K', 'Q4_K_M', 'Q8_0')]
+        sizes = [1.8, 2.6, 4.3]
+        files = [*zip(names, sizes), ('other-Q4_K_M.gguf', 3)]
+        info = SimpleNamespace(siblings=[SimpleNamespace(rfilename=name, size=gb * 1e9) for name, gb in files])
+        repo = 'org/FLUX.2-klein-4B-GGUF'
+        plain = write_gguf(self.root / 'unet' / names[1], FLUX2)
+        write_gguf(self.root / 'unet' / names[0], FLUX2)
+        write_gguf(self.root / 'unet' / 'llm-Q4_K_M.gguf', {'x': (1, 1)})
+        cached = write_gguf(self.root / 'models--org--FLUX.2-klein-4B-GGUF' / 'snapshots' / 'abc' / names[2], FLUX2)
+
+        def versions(model):
+            found = pixmotion(model=model, model_dir=self.root).gguf_versions()
+            self.assertEqual(sum(item['chosen'] for item in found), 1)
+            return sorted(item['name'] for item in found), next(item['name'] for item in found if item['chosen'])
+
+        with mock.patch('huggingface_hub.HfApi.model_info', return_value=info), mock.patch.object(utils, 'gpu_gb', return_value=17):
+            # One file of a repo, or its link: all versions of that model, and not of others in the repo.
+            for model in (f'{repo}/{names[1]}', f'https://huggingface.co/{repo}/blob/main/{names[1]}',
+                          f'https://huggingface.co/{repo}/resolve/main/{names[1]}?download=true'):
+                self.assertEqual(versions(model), (names, names[1]))
+            # A file in the Hugging Face cache, of which the repo is known.
+            self.assertEqual(versions(str(cached)), (names, names[2]))
+            # Other files on disk: only what is on disk.
+            for model in (str(plain), names[1], names[1][:-5]):
+                self.assertEqual(versions(model), (names, names[1]))
+            self.assertIn(versions('gguf')[1], names)
+            info.siblings.pop()
+            self.assertEqual(versions(f'https://huggingface.co/{repo}/tree/main')[0], names)
+            for model, message in {f'{repo}/none-Q4_K_M.gguf': 'has no file', f'{repo}/flux-2-klein-4b-Q5_0.gguf': 'has no file',
+                                   'none.gguf': 'was not found', 'flux2-klein-4b': 'unsloth/FLUX.2-klein-4B-GGUF',
+                                   'Qwen/Qwen-Image-2.1': 'unsloth/Qwen-Image-2.1-GGUF', 'sdxl': 'not a GGUF model',
+                                   'llm-Q4_K_M.gguf': 'language model'}.items():
+                with self.assertRaisesRegex(ValueError, message):
+                    versions(model)
+        with self.assertRaisesRegex(ValueError, 'No GGUF file'):
+            pixmotion(model='gguf', model_dir=self.root / 'none').gguf_versions()
+
     def test_missing_package(self):
         path = write_gguf(self.root / 'wan.gguf', WAN)
         with mock.patch.dict(sys.modules, {'gguf': None}), self.assertRaisesRegex(ImportError, 'pip install gguf'):

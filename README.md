@@ -129,7 +129,7 @@ that fits on your GPU, and see all versions with `gguf_versions`:
 
 ```python
 model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models')   # quant='auto' is the default
-model.gguf_versions()   # size, memory mode, what is on disk, and which one is used
+model.gguf_versions()   # size, memory mode, what is on disk, and which one is used. Works for a single file too
 
 # Or choose one yourself
 model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', quant='Q4_K_M', model_dir='D:/models')

@@ -97,6 +97,15 @@ MODELS = {
 DEFAULT_MODEL = "qwen-2.1"
 DEFAULT_VIDEO_MODEL = "wan2.2-5b"
 MODEL_TURBO = "qwen-2.1-turbo"
+GGUF_REPOS = {  # where to find GGUF files of these models
+    "flux2-klein-4b": "unsloth/FLUX.2-klein-4B-GGUF",
+    "flux2-klein-9b": "unsloth/FLUX.2-klein-9B-GGUF",
+    "flux2-dev": "unsloth/FLUX.2-dev-GGUF",
+    "qwen-2.1": "unsloth/Qwen-Image-2.1-GGUF",
+    "qwen-2.1-turbo": "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+    "wan2.1-1.3b": "samuelchristlie/Wan2.1-T2V-1.3B-GGUF",
+    "wan2.2-5b": "unsloth/Wan2.2-TI2V-5B-GGUF",
+}
 MEMORY_MODES = ("auto", "full", "offload", "4bit")
 WORKING_GB = 3  # estimated GPU memory needed on top of the weights at 1024x1024
 
@@ -606,6 +615,12 @@ def find_file(model, folders):
     return None
 
 
+def split_name(model):
+    """Split org/repo/name.gguf, or the link to a file on the Hugging Face website, into (org/repo, name.gguf), or None."""
+    match = re.fullmatch(r"(?:https://huggingface\.co/)?(\w[\w.-]*/[\w.-]+)/(?:(?:blob|resolve)/main/)?([^:\\?]+)", str(model))
+    return match and match.groups()
+
+
 def download_file(model, model_dir, plain_files=False):
     """Download org/repo/name.gguf or .safetensors from Hugging Face. The link to the file on the website works too.
 
@@ -613,18 +628,19 @@ def download_file(model, model_dir, plain_files=False):
     """
     from huggingface_hub import hf_hub_download
 
-    match = re.fullmatch(r"(?:https://huggingface\.co/)?(\w[\w.-]*/[\w.-]+)/(?:(?:blob|resolve)/main/)?([^:\\?]+)", str(model))
-    if match is None:
+    split = split_name(model)
+    if split is None:
         raise ValueError(f"{model} was not found. Give the path of the file, or download it with its Hugging Face id and "
                          "file name, such as 'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf'.")
-    logger.info(f"{match[2]} was not found. Downloading it to {model_dir or 'the Hugging Face cache'}")
+    repo, name = split
+    logger.info(f"{name} was not found. Downloading it to {model_dir or 'the Hugging Face cache'}")
     if not plain_files:
-        return Path(hf_hub_download(match[1], match[2], cache_dir=model_dir))
-    path = Path(hf_hub_download(match[1], match[2], local_dir=model_dir))
+        return Path(hf_hub_download(repo, name, cache_dir=model_dir))
+    path = Path(hf_hub_download(repo, name, local_dir=model_dir))
     target = Path(model_dir) / path.name
-    if "/" in match[2]:  # leave out the folders of the repo
+    if "/" in name:  # leave out the folders of the repo
         os.replace(path, target)
-        for folder in list(Path(match[2]).parents)[:-1]:
+        for folder in list(Path(name).parents)[:-1]:
             try:
                 (Path(model_dir) / folder).rmdir()
             except OSError:  # not empty
@@ -761,9 +777,29 @@ def gguf_version(name):
     return match and match[1].upper()
 
 
-def gguf_versions(repo, folders, base=None):
+def same_gguf_model(name, other):
+    """True if two GGUF files are versions of the same model: their names only differ in the version."""
+    def model(name):
+        name = re.split(r"[/\\]", str(name))[-1].lower()
+        version = gguf_version(name)
+        return name[:-len(f"-{version}.gguf")] if version else name
+
+    return model(name) == model(other)
+
+
+def gguf_versions_on_disk(path, folders):
+    """List a GGUF file and the other versions of the same model on disk, like gguf_versions."""
+    versions = {}
+    for other in [Path(path), *list_files(folders, ".gguf")]:
+        version = gguf_version(other.name) or "unknown"
+        if version not in versions and same_gguf_model(path, other) and read_gguf(other) is not None:
+            versions[version] = {"version": version, "name": other.name, "gb": size_gb(other.resolve()), "path": other}
+    return sorted(versions.values(), key=lambda item: item["gb"]), gguf_base(path)
+
+
+def gguf_versions(repo, folders, base=None, name=None):
     """List the versions in a repo with GGUF files, and which ones are on disk. Nothing is downloaded, except for a short
-    piece of one file to recognize the base model. Without a connection, only the versions on disk are listed.
+    piece of one file to recognize the base model. Without a connection, only the versions on disk are listed. With the name of a file, only the versions of that model are listed.
 
     Returns
     -------
@@ -788,17 +824,21 @@ def gguf_versions(repo, folders, base=None):
     for path in on_disk:
         paths.setdefault(path.name.lower(), path)
     versions = {}
-    for name, size in sorted(files.items(), key=lambda item: item[1] or 0):
-        version = gguf_version(name)
-        if version is None or name.split("/")[-1].lower().startswith("mmproj"):  # that is a part of a language model
+    for file, size in sorted(files.items(), key=lambda item: item[1] or 0):
+        version = gguf_version(file)
+        if version is None or file.split("/")[-1].lower().startswith("mmproj"):  # that is a part of a language model
+            continue
+        if name and not same_gguf_model(name, file):
             continue
         if version in versions:
-            raise ValueError(f"{repo} has more than one {version} file: {versions[version]['name']} and {name}. "
-                             f"Choose one yourself, such as model='{repo}/{name}'")
-        path = paths.get(name.split("/")[-1].lower())
+            raise ValueError(f"{repo} has more than one {version} file: {versions[version]['name']} and {file}. "
+                             f"Choose one yourself, such as model='{repo}/{file}'")
+        path = paths.get(file.split("/")[-1].lower())
         if path and read_gguf(path) is None:  # cut off
             path = None
-        versions[version] = {"version": version, "name": name, "gb": size / 1e9, "path": path}
+        versions[version] = {"version": version, "name": file, "gb": size / 1e9, "path": path}
+    if not versions and name:
+        raise ValueError(f"{repo} has no file {name}. Its GGUF files: {', '.join(file for file in files if is_gguf(file)) or 'none'}.")
     if not versions:
         raise ValueError(f"{repo} has no GGUF files with a version such as Q4_K_M in their name. Give the name of the file.")
     versions = list(versions.values())
@@ -1107,7 +1147,10 @@ def resolve_name(model, folders):
     Other names are returned as they are, such as 'gguf'. Raises a ValueError if a name is unknown.
     """
     if not is_short_name(model):
-        return str(model)
+        # The link to a repo on the Hugging Face website means the same as its id.
+        model = str(model).removesuffix("?download=true")
+        link = re.fullmatch(r"https://huggingface\.co/(\w[\w.-]*/[\w.-]+?)(?:/tree/main)?/?", model)
+        return link[1] if link else model
     name = model.lower()
     if name == "gguf":
         return name
