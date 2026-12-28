@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -470,7 +471,7 @@ def is_safetensors(model):
 def list_files(folders, extension):
     """All single files with this extension in the folders from search_folders, including the Hugging Face cache.
 
-    The parts of a model in diffusers format are left out.
+    The parts of a model in diffusers format are left out. Normal files come before those in the Hugging Face cache.
     """
     found = {}
     for folder in folders:
@@ -484,7 +485,11 @@ def list_files(folders, extension):
                         found.setdefault(path.resolve(), path)
         except OSError:  # such as a folder without permission
             continue
-    return sorted(found.values())
+    return sorted(found.values(), key=lambda path: (in_hf_cache(path), path))
+
+
+def in_hf_cache(path):
+    return any(folder.name.startswith("models--") for folder in Path(path).parents)
 
 
 def find_file(model, folders):
@@ -505,16 +510,57 @@ def find_file(model, folders):
     return None
 
 
-def download_file(model, model_dir):
-    """Download org/repo/name.gguf or .safetensors from Hugging Face. The link to the file on the website works too."""
+def download_file(model, model_dir, file_dir=None):
+    """Download org/repo/name.gguf or .safetensors from Hugging Face. The link to the file on the website works too.
+
+    With file_dir it is saved there as a normal file, and otherwise in the Hugging Face cache in model_dir.
+    """
     from huggingface_hub import hf_hub_download
 
     match = re.fullmatch(r"(?:https://huggingface\.co/)?(\w[\w.-]*/[\w.-]+)/(?:(?:blob|resolve)/main/)?([^:\\?]+)", str(model))
     if match is None:
         raise ValueError(f"{model} was not found. Give the path of the file, or download it with its Hugging Face id and "
                          "file name, such as 'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf'.")
-    logger.info(f"{match[2]} was not found. Downloading it to {model_dir or 'the Hugging Face cache'}")
-    return Path(hf_hub_download(match[1], match[2], cache_dir=model_dir))
+    logger.info(f"{match[2]} was not found. Downloading it to {file_dir or model_dir or 'the Hugging Face cache'}")
+    if file_dir is None:
+        return Path(hf_hub_download(match[1], match[2], cache_dir=model_dir))
+    path = Path(hf_hub_download(match[1], match[2], local_dir=file_dir))
+    target = Path(file_dir) / path.name
+    if "/" in match[2]:  # leave out the folders of the repo
+        os.replace(path, target)
+        for folder in list(Path(match[2]).parents)[:-1]:
+            try:
+                (Path(file_dir) / folder).rmdir()
+            except OSError:  # not empty
+                break
+    return target
+
+
+def save_file(path, file_dir):
+    """Put a file of the Hugging Face cache in file_dir as a normal file, without downloading it again.
+
+    On the same drive this takes no extra space, because both names share the same data (a hard link). Removing one of
+    them keeps the other. On another drive it is copied. Returns the new path, or the old one if that fails.
+    """
+    source, target = Path(path).resolve(), Path(file_dir) / Path(path).name
+    if target.is_file() and target.stat().st_size == source.stat().st_size:
+        return target
+    part = target.with_name(target.name + ".part")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part.unlink(missing_ok=True)
+        try:
+            os.link(source, part)
+        except OSError:  # another drive, or one without hard links
+            logger.info(f"Copying {target.name} from the Hugging Face cache to {file_dir}")
+            shutil.copyfile(source, part)
+        os.replace(part, target)
+    except OSError as error:
+        part.unlink(missing_ok=True)
+        logger.warning(f"Could not save {target}, so {path} is used: {error}")
+        return Path(path)
+    logger.info(f"Saved {target}. It was already in the Hugging Face cache, so it is not downloaded again.")
+    return target
 
 
 # %% GGUF files

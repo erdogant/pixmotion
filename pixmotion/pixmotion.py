@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 class pixmotion():
     """Create and edit images, and make short videos, with a model you can switch."""
 
-    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None, base_model=None, quant='auto'):
+    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None, base_model=None, quant='auto', file_dir=None):
         """Initialize pixmotion with user-defined parameters.
 
         The weights are loaded on the first call and stay loaded for later calls. Using another model replaces it.
@@ -61,6 +61,12 @@ class pixmotion():
             Only for model='gguf' and a repo with GGUF files, such as model='unsloth/FLUX.2-klein-4B-GGUF': the version to use, such as
             'Q4_K_M'. A higher number has a better quality and needs more memory. 'auto' uses the best one on disk that
             fits on the GPU, or else downloads the best one that fits. See gguf_versions().
+        file_dir : str, default=None
+            Only for GGUF and .safetensors files: the directory to save them in as normal files with their own name, such
+            as 'D:/ComfyUI/models/unet'. You can rename the folders or move the files yourself: file_dir and model_dir are
+            both searched recursively. A file that is already in the Hugging Face cache is put there without downloading
+            it again. The other parts, such as the text encoder, still go into model_dir. None saves the files in the
+            Hugging Face layout, in model_dir.
 
         Returns
         -------
@@ -81,6 +87,8 @@ class pixmotion():
         >>> model = pixmotion(model='D:/ComfyUI/models/checkpoints/my_sdxl.safetensors')
         >>> # Choose the best GGUF file for this GPU
         >>> model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models')
+        >>> # Save the GGUF file as a normal file, in a folder you choose
+        >>> model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models', file_dir='D:/models/gguf')
         >>> # The best GGUF file that is already on disk
         >>> model = pixmotion(model='gguf', model_dir='D:/models')
 
@@ -95,6 +103,7 @@ class pixmotion():
         self.video_model = video_model
         self.memory = memory
         self.model_dir = None if model_dir is None else Path(model_dir).expanduser()
+        self.file_dir = None if file_dir is None else Path(file_dir).expanduser()
         self.base_model = base_model
         self.quant = quant
         self.results = None
@@ -738,11 +747,12 @@ class pixmotion():
         return dz.get(data=data, url=url, sep=sep)
 
     def _folders(self, model_dir=None):
-        """All folders in model_dir, or in the known folders of other apps without one."""
+        """All folders in model_dir, or in the known folders of other apps without one, plus those in file_dir."""
+        own = utils.list_folders(self.file_dir) if self.file_dir and model_dir is None else []
         model_dir = self.model_dir if model_dir is None else Path(model_dir).expanduser()
         if model_dir is not None and not model_dir.is_dir():
             logger.warning(f"{model_dir} does not exist.")
-        return utils.search_folders(model_dir)
+        return list(dict.fromkeys([*own, *utils.search_folders(model_dir)]))
 
     def _choose_gguf(self, repo, memory=None, model_dir=None):
         """Choose a file from a repo with GGUF files. Returns all versions, the chosen one, and the base model."""
@@ -820,10 +830,13 @@ class pixmotion():
             return utils.preset(model)
         key = (str(model), self.base_model, self.quant)
         if key not in self._single:
+            by_name = is_repo or not Path(model).expanduser().is_file()  # a path is used where it is
             if is_repo:
                 _, chosen, _ = self._choose_gguf(model, memory)
                 model = chosen["path"] or f"{model}/{chosen['name']}"
-            path = utils.find_file(model, self._folders()) or utils.download_file(model, self.model_dir)
+            path = utils.find_file(model, self._folders()) or utils.download_file(model, self.model_dir, self.file_dir)
+            if self.file_dir and by_name and utils.in_hf_cache(path):
+                path = utils.save_file(path, self.file_dir)
             gguf = utils.is_gguf(path)
             if (utils.read_gguf if gguf else utils.read_safetensors)(path) is None:
                 raise ValueError(f"{path} is cut off or damaged. Download it again.")
@@ -996,6 +1009,7 @@ def main(argv=None):
     folder = argparse.ArgumentParser(add_help=False)
     folder.add_argument("--model-dir", help="search this directory for models, and download into it (default: search the folders of "
                         "known apps, and download into the Hugging Face cache)")
+    folder.add_argument("--file-dir", help="save downloaded GGUF and .safetensors files in this directory as normal files, and search it too")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("prompt")
     common.add_argument("-m", "--model", help="a name from 'models', a Hugging Face id, a GGUF or .safetensors file, or gguf for the best GGUF file on disk")
@@ -1048,7 +1062,8 @@ def main(argv=None):
     toon.add_argument("--output-folder", default="output")
     args = parser.parse_args(argv)
 
-    model = pixmotion(model_dir=args.model_dir, base_model=getattr(args, "base_model", None), quant=getattr(args, "quant", "auto"))
+    model = pixmotion(model_dir=args.model_dir, base_model=getattr(args, "base_model", None), quant=getattr(args, "quant", "auto"),
+                      file_dir=args.file_dir)
     if args.command == "versions":
         model.gguf_versions(args.model)
         return

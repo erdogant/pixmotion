@@ -145,6 +145,8 @@ model.find_model()   # shows which file is used
 This is the largest file that fits on your GPU, up to Q8. Models of which the other parts are on disk too come first.
 For videos, use `video_model='gguf'`.
 
+To save the file under its own name in a folder you choose, such as one of ComfyUI, set [`file_dir`](#save-single-files-in-your-own-folders).
+
 See [GGUF files](#gguf-files) for what else is downloaded.
 
 ##### Use a .safetensors file, such as those of ComfyUI
@@ -215,6 +217,7 @@ pixmotion incomplete
 pixmotion clean flux2-klein-4b --model-dir D:/models
 pixmotion text2image "A red fox in the snow" -o fox.png --model flux2-klein-4b --model-dir D:/models
 pixmotion text2image "A red fox in the snow" -o fox.png --model flux-2-klein-4b-Q4_K_M.gguf --model-dir D:/models
+pixmotion text2image "A red fox in the snow" -o fox.png --model unsloth/FLUX.2-klein-4B-GGUF --model-dir D:/models --file-dir D:/models/gguf
 pixmotion text_image2image "Make it night time" -i fox.png -o night.png
 pixmotion text2video "A red fox runs through the snow" -o fox.mp4
 pixmotion text_image2video "The fox turns its head" -i fox.png -o fox_moves.mp4 --seconds 3
@@ -275,6 +278,24 @@ model.remove_leftovers('flux2-klein-4b')   # removes partial files of old downlo
 Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
 the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`).
 For a folder with another name, pass its path as `model`. Single files are found too, see below.
+
+##### Save single files in your own folders
+
+By default, downloads use the layout of the Hugging Face cache: the data is in `blobs` folders, and the `models--...` folders
+mostly hold links to it. Set `file_dir` to save `.gguf` and `.safetensors` files as normal files instead:
+
+```python
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models', file_dir='D:/ComfyUI/models/unet')
+model.text2image('A red fox in the snow', seed=42)   # saves D:/ComfyUI/models/unet/flux-2-klein-4b-....gguf
+```
+
+- You can move the files to other folders. They are found again anywhere in `file_dir` or `model_dir`. Keep their names.
+- A file that is already in the Hugging Face cache is not downloaded again. On the same drive it is added to `file_dir` without
+  using extra space, and on another drive it is copied. The one in the cache is not removed.
+- The other parts of the model, such as the text encoder and the VAE, are several files that belong together. They still go into
+  `model_dir` in the Hugging Face layout, so don't delete the `blobs` folder there.
+- Without an internet connection, give the name of the file as `model`, not the name of the repo.
+- `file_dir` also gets a small hidden `.cache` folder with download details. You can delete it when no download is running.
 
 ---
 

@@ -302,6 +302,56 @@ class TestGguf(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     utils.download_file(name, self.root)
             download.assert_not_called()
+
+    def test_file_dir(self):
+        file_dir = self.root / 'comfy' / 'unet'
+
+        def fake_download(repo, name, local_dir):
+            return str(write_gguf(Path(local_dir) / name, WAN))
+
+        def use(name, **kwargs):
+            return pixmotion(model_dir=self.root / 'models', file_dir=file_dir, **kwargs)._preset(name)['gguf']
+
+        (self.root / 'models').mkdir()
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=fake_download) as download:
+            # The file gets its own name, without the folders of the repo.
+            self.assertEqual(use('org/Wan-GGUF/split/unet/wan.gguf'), file_dir / 'wan.gguf')
+            self.assertEqual([path.name for path in file_dir.iterdir()], ['wan.gguf'])
+            # It is found again after moving it, in file_dir or in model_dir.
+            for folder in (file_dir / 'video', self.root / 'models' / 'my own'):
+                folder.mkdir()
+                moved = next(self.root.rglob('wan.gguf')).rename(folder / 'wan.gguf')
+                self.assertEqual(use('org/Wan-GGUF/split/unet/wan.gguf'), moved)
+            download.assert_called_once()
+
+    def test_file_dir_uses_the_cache(self):
+        cache = self.root / 'models' / 'models--org--Wan-GGUF'
+        blob = write_gguf(self.root / 'models' / 'blobs' / '123', WAN)
+        cached = cache / 'snapshots' / 'abc' / 'wan.gguf'
+        cached.parent.mkdir(parents=True)
+        try:
+            cached.symlink_to(blob)
+        except OSError:  # Windows without developer mode
+            blob.rename(cached)
+        content, name = cached.read_bytes(), 'org/Wan-GGUF/wan.gguf'
+        for folder, link in (('linked', os.link), ('copied', mock.Mock(side_effect=OSError))):
+            target = self.root / folder / 'wan.gguf'
+            model = pixmotion(model_dir=self.root / 'models', file_dir=target.parent)
+            self.assertEqual(model.find_model(name), cached)  # only looks
+            self.assertFalse(target.exists())
+            self.assertEqual(model._preset(str(cached))['gguf'], cached)  # a path is used where it is
+            with mock.patch('os.link', link):
+                self.assertEqual(model._preset(name)['gguf'], target)
+            self.assertFalse(target.is_symlink())
+            self.assertEqual(target.read_bytes(), content)
+            self.assertEqual([path.name for path in target.parent.iterdir()], ['wan.gguf'])
+            self.assertEqual(model.find_model(name), target)  # comes before the one in the cache
+        # Without space for a copy, the one in the cache is used.
+        model = pixmotion(model_dir=self.root / 'models', file_dir=self.root / 'full')
+        with mock.patch('os.link', side_effect=OSError), mock.patch('shutil.copyfile', side_effect=OSError('No space')):
+            self.assertEqual(model._preset(name)['gguf'], cached)
+        self.assertEqual(list((self.root / 'full').iterdir()), [])
+
     def test_preset(self):
         write_gguf(self.root / 'wan.gguf', WAN)
         other = write_gguf(self.root / 'other.gguf', {'x': (1, 1)})
