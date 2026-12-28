@@ -516,7 +516,8 @@ class pixmotion():
         for item in versions:
             item["chosen"] = item is chosen
             mode = (item["mode"] or "too large") if gpu else "-"
-            line = f"{item['version']:<12}{f"{item['gb']:.1f} GB":<10}{'yes' if item['path'] else 'no':<9}{mode:<11}"
+            size = f"{item['gb']:.1f} GB"
+            line = f"{item['version']:<12}{size:<10}{'yes' if item['path'] else 'no':<9}{mode:<11}"
             print(f"{line}{'<- used' if item['chosen'] else ''}".rstrip())
         print("\nA higher number after Q has a better quality and needs more memory. To choose one yourself, use for example\n"
               f"pixmotion(model='{model}', quant='{chosen['version']}')")
