@@ -37,8 +37,10 @@ class pixmotion():
         model : str, default='qwen-2.1'
             Model for images: a name from pixmotion().models(), a Hugging Face id, or a local folder in diffusers format.
             Or a GGUF file with a compressed FLUX.2, Qwen-Image-2.1 or Wan model: its path, only its file name to search
-            for it, or 'org/repo/name.gguf' to download it if it isn't there. With only 'org/repo-GGUF', quant chooses the file. The text encoder and the other parts come
-            from the base model, and are downloaded if needed.
+            for it, or 'org/repo/name.gguf' to download it if it isn't there. With only 'org/repo-GGUF', quant chooses the file.
+            A .safetensors file, such as those of ComfyUI, works the same way: a Stable Diffusion XL checkpoint, or a
+            FLUX.2, Qwen-Image-2.1 or Wan model. Parts that are not in the file, such as the text encoder, come from the
+            base model, and are downloaded if needed.
         video_model : str, default='wan2.2-5b'
             Model for videos.
         memory : str, default='auto'
@@ -52,8 +54,8 @@ class pixmotion():
             without downloading. Other models are downloaded into it. None searches the folders of the Hugging Face
             cache, ComfyUI, LM Studio, Stability Matrix and InvokeAI, and downloads into the Hugging Face cache.
         base_model : str, default=None
-            Only for GGUF files: the model it was made from, as a name from pixmotion().models(), a Hugging Face id, or a
-            local folder. None recognizes it from the file.
+            Only for GGUF and .safetensors files: the model it was made from, as a name from pixmotion().models(), a
+            Hugging Face id, or a local folder. None recognizes it from the file.
         quant : str, default='auto'
             Only for a repo with GGUF files, such as model='unsloth/FLUX.2-klein-4B-GGUF': the version to use, such as
             'Q4_K_M'. A higher number has a better quality and needs more memory. 'auto' uses the best one on disk that
@@ -74,6 +76,8 @@ class pixmotion():
         >>> model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
         >>> # A GGUF file
         >>> model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/models')
+        >>> # A Stable Diffusion XL checkpoint of ComfyUI
+        >>> model = pixmotion(model='D:/ComfyUI/models/checkpoints/my_sdxl.safetensors')
         >>> # Choose the best GGUF file for this GPU
         >>> model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models')
 
@@ -94,7 +98,7 @@ class pixmotion():
         self.pipe = None
         self._key = None
         self._filter = None
-        self._gguf = {}
+        self._single = {}
 
     def text2image(self, prompt, width=1024, height=1024, steps=None, seed=None, n=1, model=None, memory=None, **options):
         """Create images from a text prompt.
@@ -320,7 +324,10 @@ class pixmotion():
 
         preset = self._preset(model, memory)
         repo, gguf = preset["repo"], preset.get("gguf")
-        replaced = ("transformer",) if gguf else ()
+        files = dict(preset.get("files", {}))  # the .safetensors file for each part
+        chosen = (*files, "transformer") if gguf else tuple(files)
+        files.update(self._same_weights(preset, chosen))
+        replaced = tuple(dict.fromkeys((*chosen, *files)))
         source, load_options = self._locate(repo, preset.get("load", {}), without=replaced)
         cache = {k: v for k, v in load_options.items() if k == "cache_dir"}
         try:
@@ -332,6 +339,9 @@ class pixmotion():
             ) from error
         if gguf and ("transformer" not in config or config.get("transformer_2", (None,))[0]):
             raise ValueError(f"GGUF files don't work with {repo}, because it doesn't have exactly one transformer.")
+        absent = [part for part in files if not config.get(part, (None,))[0]]
+        if absent or (files and config.get("transformer_2", (None,))[0]):
+            raise ValueError(f"{model} doesn't fit {repo}, because that model has other parts. Set base_model to another one.")
         cls = utils.pipeline_class(repo, config, with_image, video)
         if self.pipe is not None and type(self.pipe) is cls and self._key[:2] == (model, memory):
             self._key = key  # one class does both tasks, so the loaded model fits
@@ -345,10 +355,32 @@ class pixmotion():
 
         if gguf:
             logger.info(f"Loading {gguf}, with the other parts of {repo}")
-            load_options["transformer"] = self._load_gguf(gguf, repo, source, cache, config, weights_dtype)
+            settings = self._part_settings("transformer", repo, source, cache)
+            load_options["transformer"] = utils.load_gguf(gguf, config["transformer"][1], settings, weights_dtype)
+        for path in dict.fromkeys(files.values()):
+            logger.info(f"Loading {', '.join(part for part in files if files[part] == path)} from {path}")
+        if set(utils.CHECKPOINT_PARTS) <= set(replaced):  # the file has all weights, so only settings are needed
+            load_options.pop("variant", None)
+            if not Path(source).is_dir():
+                from huggingface_hub import snapshot_download
 
-        def load(**kwargs):
-            return cls.from_pretrained(source, dtype=dtype, **load_options, **kwargs)
+                source = snapshot_download(repo, allow_patterns=["model_index.json", "*/config.json", "scheduler/*", "tokenizer*/*"], **cache)
+
+        def load(quantization=None):
+            quantization, parts, weights, last = quantization or {}, {}, None, None
+            for part, path in sorted(files.items(), key=lambda item: str(item[1])):
+                if path != last:
+                    weights = None  # free the previous file first
+                    weights, last = utils.read_weights(path, weights_dtype), path
+                part_dtype = dtype.get(part, weights_dtype) if isinstance(dtype, dict) else dtype
+                parts[part] = utils.load_part(weights, config[part][1], self._part_settings(part, repo, source, cache),
+                                              part_dtype, quantization.get(part))
+            others = {part: value for part, value in quantization.items() if part not in replaced}
+            if others:
+                from diffusers.quantizers import PipelineQuantizationConfig
+
+                parts["quantization_config"] = PipelineQuantizationConfig(quant_mapping=others)
+            return cls.from_pretrained(source, dtype=dtype, **load_options, **parts)
 
         mode, pipe = memory, None
         if mode == "auto":
@@ -373,7 +405,7 @@ class pixmotion():
         if mode == "4bit":
             pipe = None  # drop the copy that was only measured
             gc.collect()
-            pipe = load(quantization_config=utils.quantization(config, weights_dtype, without=replaced))
+            pipe = load(utils.quantization(config, weights_dtype))
         elif pipe is None:
             pipe = load()
 
@@ -407,15 +439,15 @@ class pixmotion():
         Parameters
         ----------
         model : str
-            A name from pixmotion().models(), a Hugging Face id, a local folder, or a GGUF file (see pixmotion).
-            None uses the choice made at initialization.
+            A name from pixmotion().models(), a Hugging Face id, a local folder, or a GGUF or .safetensors
+            file (see pixmotion). None uses the choice made at initialization.
         model_dir : str
             Directory to search recursively. None uses the choice made at initialization, and if that is None too,
             the known folders of the Hugging Face cache, ComfyUI, LM Studio, Stability Matrix and InvokeAI.
 
         Returns
         -------
-        Path of the folder with a complete copy, or of the GGUF file, or None. An incomplete copy is reported in a message.
+        Path of the folder with a complete copy, or of the single file, or None. An incomplete copy is reported in a message.
 
         Examples
         --------
@@ -428,8 +460,8 @@ class pixmotion():
             _, chosen, _ = self._choose_gguf(model, model_dir=model_dir)
             logger.info(f"{model} is in {chosen['path'].parent}" if chosen["path"] else f"{chosen['name']} of {model} was not found.")
             return chosen["path"]
-        if utils.is_gguf(model):
-            found = utils.find_gguf(model, self._folders(model_dir))
+        if utils.is_gguf(model) or utils.is_safetensors(model):
+            found = utils.find_file(model, self._folders(model_dir))
             logger.info(f"{model} is in {found.parent}" if found else f"{model} was not found.")
             return found
         preset = utils.preset(model)
@@ -444,6 +476,10 @@ class pixmotion():
             return found
         copy = utils.incomplete_copy(repo, folders)
         logger.info(f"{repo} is incomplete in {copy}" if copy else f"{repo} was not found.")
+        shared = utils.same_weights(repo, folders, utils.list_files(folders, ".safetensors"))
+        for path in dict.fromkeys(shared.values()):
+            parts = ", ".join(part for part in shared if shared[part] == path)
+            logger.info(f"{path} has the same weights, and is used for: {parts}")
         return None
 
     def gguf_versions(self, model=None, model_dir=None):
@@ -567,6 +603,8 @@ class pixmotion():
         """List the models, how each one fits on this GPU, and which ones are on disk."""
         gpu = utils.gpu_gb()
         folders = self._folders()
+        files = utils.list_files(folders, ".safetensors")
+        shared = False
         if gpu:
             import torch
 
@@ -580,11 +618,17 @@ class pixmotion():
                     continue
                 mode = utils.best_mode(gpu, m["total"], m["largest"], m.get("working", utils.WORKING_GB)) if gpu else "-"
                 size = f"{m.get('download', m['total']):.0f} GB"
-                path, _ = utils.find_model(m["repo"], folders, m.get("load", {}).get("variant"))
+                variant = m.get("load", {}).get("variant")
+                path, _ = utils.find_model(m["repo"], folders, variant)
                 found = "yes" if path else "partial" if utils.incomplete_copy(m["repo"], folders) else "no"
+                if not path and utils.same_weights(m["repo"], folders, files, variant):
+                    found, shared = "shared", True
                 print(f"{name:<16}{size:<10}{found:<9}{mode or 'too large':<11}{m['note']}")
             print()
-        self._show_gguf(folders, gpu)
+        if shared:
+            print("shared: files of another app, such as ComfyUI, have some or all of the weights. Only the rest is downloaded.\n")
+        self._show_files(files, gpu, "Safetensors files")
+        self._show_files(utils.list_files(folders, ".gguf"), gpu, "GGUF files")
         print("You can also use the Hugging Face id of another diffusers model.")
 
     def show(self, figsize=None):
@@ -713,55 +757,72 @@ class pixmotion():
         return versions, chosen, base
 
     def _preset(self, model, memory=None):
-        """The settings of a model. For a GGUF file, those of its base model plus the path of the file."""
+        """The settings of a model. For a single file, those of its base model plus the path of the file."""
         is_repo = utils.is_gguf_repo(model)
-        if not is_repo and not utils.is_gguf(model):
+        if not is_repo and not utils.is_gguf(model) and not utils.is_safetensors(model):
             return utils.preset(model)
         key = (str(model), self.base_model, self.quant)
-        if key not in self._gguf:
+        if key not in self._single:
             if is_repo:
                 _, chosen, _ = self._choose_gguf(model, memory)
                 model = chosen["path"] or f"{model}/{chosen['name']}"
-            path = utils.find_gguf(model, self._folders()) or utils.download_gguf(model, self.model_dir)
-            if utils.read_gguf(path) is None:
+            path = utils.find_file(model, self._folders()) or utils.download_file(model, self.model_dir)
+            gguf = utils.is_gguf(path)
+            if (utils.read_gguf if gguf else utils.read_safetensors)(path) is None:
                 raise ValueError(f"{path} is cut off or damaged. Download it again.")
-            base = self.base_model or utils.gguf_base(path)
+            unknown = set() if gguf else utils.compression(path) - utils.UNPACKABLE
+            if unknown:
+                raise ValueError(f"{path.name} is compressed as {', '.join(sorted(unknown))}, which only works in ComfyUI. "
+                                 "Use the bf16, fp16, fp8 or int8 version, or a GGUF file.")
+            base = self.base_model or (utils.gguf_base if gguf else utils.safetensors_base)(path)
             if base is None:
-                raise ValueError(f"{path.name} is not a FLUX.2, Qwen-Image-2.1 or Wan model that pixmotion recognizes. If it is "
-                                 "an image or video model, set base_model to the Hugging Face id of the model it was made from.")
+                raise ValueError(f"{path.name} is not a {'' if gguf else 'Stable Diffusion XL, '}FLUX.2, Qwen-Image-2.1 or Wan model "
+                                 "that pixmotion recognizes. If it is an image or video model, set base_model to the Hugging Face id of the model it was made from.")
             preset = utils.preset(base)
-            if base in utils.MODELS and "transformer" not in preset:
+            if gguf and base in utils.MODELS and "transformer" not in preset:
                 raise ValueError(f"GGUF files don't work with {base}.")
-            self._gguf[key] = {**preset, "gguf": path, "base": base}
-        return self._gguf[key]
+            files = {"gguf": path} if gguf else {"files": {part: path for part in utils.safetensors_parts(path)}}
+            self._single[key] = {**preset, **files, "base": base}
+        return self._single[key]
 
-    def _load_gguf(self, path, repo, source, cache, config, dtype):
-        """Load the transformer from a GGUF file, with the settings from the base model."""
-        settings = Path(source) / "transformer" / "config.json"
+    def _same_weights(self, preset, without):
+        """The files of other apps to use instead of downloading the same weights, as {part: path}."""
+        repo = preset["repo"]
+        if repo not in utils.SAME_WEIGHTS:
+            return {}
+        folders = self._folders()
+        files = utils.list_files(folders, ".safetensors")
+        return utils.same_weights(repo, folders, files, preset.get("load", {}).get("variant"), without)
+
+    def _part_settings(self, part, repo, source, cache):
+        """The folder with the config.json of one part of the base model."""
+        settings = Path(source) / part / "config.json"
         if not settings.is_file():
             from huggingface_hub import hf_hub_download
 
-            settings = Path(hf_hub_download(repo, "transformer/config.json", **cache))
-        return utils.load_gguf(path, config["transformer"][1], settings.parent, dtype)
+            settings = Path(hf_hub_download(repo, f"{part}/config.json", **cache))
+        return settings.parent
 
-    def _show_gguf(self, folders, gpu):
-        """Print the GGUF files on disk that can be used, for models()."""
-        files = utils.list_gguf(folders)
-        if not files:
-            return
-        bases = {path: utils.gguf_base(path) for path in files}
+    def _show_files(self, files, gpu, title):
+        """Print the single files on disk that can be used, for models()."""
+        gguf = title.startswith("GGUF")
+        bases = {path: (utils.gguf_base if gguf else utils.safetensors_base)(path) for path in files}
         known = [path for path in files if bases[path]]
-        width = max([len(path.name) for path in known], default=10) + 2
+        width = max([len(title), *(len(path.name) for path in known)]) + 2
         if known:
-            print(f"{'GGUF files':<{width}}{'size':<10}{'this GPU':<11}base model")
+            print(f"{title:<{width}}{'size':<10}{'this GPU':<11}base model")
         for path in known:
-            preset = {**utils.preset(bases[path]), "gguf": path}
+            preset = {**utils.preset(bases[path]), **({"gguf": path} if gguf else {})}
             sizes = utils.model_sizes(preset)
             mode = utils.best_mode(gpu, working=preset.get("working", utils.WORKING_GB), **sizes) or "too large" if gpu and sizes else "-"
-            print(f"{path.name:<{width}}{f'{utils.size_gb(path.resolve()):.1f} GB':<10}{mode:<11}{bases[path]}")
-        if len(known) < len(files):
+            note = ""
+            if not gguf and (unknown := utils.compression(path) - utils.UNPACKABLE):
+                mode, note = "no", f" (compressed as {', '.join(sorted(unknown))}, only for ComfyUI)"
+            print(f"{path.name:<{width}}{f'{utils.size_gb(path.resolve()):.1f} GB':<10}{mode:<11}{bases[path]}{note}")
+        if gguf and len(known) < len(files):
             print(f"{len(files) - len(known)} other .gguf file(s) can't be used, such as language models or files that are cut off.")
-        print()
+        if known or (gguf and files):
+            print()
 
     def _locate(self, repo, load_options, without=()):
         """Use a complete copy on disk, or else finish or start the download. Returns the source and the load options.
@@ -785,7 +846,8 @@ class pixmotion():
         copy = utils.incomplete_copy(repo, folders)
         target = cache_dir or "the Hugging Face cache"
         if copy is None:
-            logger.info(f"{repo} was not found. Downloading it to {target}")
+            logger.info(f"{'The other parts of ' if without else ''}{repo} {'were' if without else 'was'} not found. "
+                        f"Downloading {'them' if without else 'it'} to {target}")
         elif copy.name.startswith("models--"):
             logger.warning(f"Incomplete model found: {copy}. Resuming the download. Files that are finished are kept.")
         else:
@@ -879,8 +941,8 @@ def main(argv=None):
                         "known apps, and download into the Hugging Face cache)")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("prompt")
-    common.add_argument("-m", "--model", help="a name from 'models', a Hugging Face id, or a GGUF file")
-    common.add_argument("--base-model", help="for a GGUF file that isn't recognized: the model it was made from")
+    common.add_argument("-m", "--model", help="a name from 'models', a Hugging Face id, or a GGUF or .safetensors file")
+    common.add_argument("--base-model", help="for a GGUF or .safetensors file that isn't recognized: the model it was made from")
     common.add_argument("--quant", default="auto", help="for a repo with GGUF files: the version, such as Q4_K_M (default: the best one that fits)")
     common.add_argument("--memory", choices=utils.MEMORY_MODES, default="auto")
     common.add_argument("--steps", type=int, help="default: the model's recommended number")
@@ -898,7 +960,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("models", parents=[folder], help="list the models and what fits on this GPU")
     find = commands.add_parser("find", parents=[folder], help="check whether a model is already on disk")
-    find.add_argument("model", help="a name from 'models', a Hugging Face id, or a GGUF file")
+    find.add_argument("model", help="a name from 'models', a Hugging Face id, or a GGUF or .safetensors file")
     versions = commands.add_parser("versions", parents=[folder], help="show the versions of a repo with GGUF files, and which one fits best")
     versions.add_argument("model", help="a Hugging Face id, such as unsloth/FLUX.2-klein-4B-GGUF")
     commands.add_parser("incomplete", parents=[folder], help="show incomplete models and leftovers that you can delete")

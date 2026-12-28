@@ -215,16 +215,30 @@ def _weight_file_complete(path):
         return False
     if path.suffix != ".safetensors":
         return path.stat().st_size > 0
+    return read_safetensors(path) is not None
+
+
+def read_safetensors(path):
+    """Read the start of a .safetensors file, without the weights.
+
+    Returns
+    -------
+    dict
+        The dtype and shape of each tensor, or None if the file can't be read or is cut off.
+
+    """
     try:
+        size = Path(path).stat().st_size
         with open(path, "rb") as file:
             length = int.from_bytes(file.read(8), "little")
-            if length > path.stat().st_size:
-                return False
+            if length > size:
+                return None
             header = json.loads(file.read(length))
-        end = max((v["data_offsets"][1] for k, v in header.items() if k != "__metadata__"), default=0)
+        header.pop("__metadata__", None)
+        end = max((tensor["data_offsets"][1] for tensor in header.values()), default=0)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False
-    return path.stat().st_size == 8 + length + end
+        return None
+    return header if size == 8 + length + end else None
 
 
 def _components(folder):
@@ -404,7 +418,7 @@ def find_incomplete(folders):
         checked = [_missing_parts(version, parts) for version in versions if (parts := _components(version))]
         if name.lower() == FILTER_ID and any(not _missing_parts(version, FILTER_PARTS) for version in versions):
             checked = []  # cartoonize only downloads these parts
-        if not leftovers and any(_only_for_gguf(version, parts) for version, parts in zip(versions, checked)):
+        if not leftovers and any(_only_settings(version, parts, name) for version, parts in zip(versions, checked)):
             checked = []
         if checked and all(checked):
             reason = "missing: " + ", ".join(checked[0])
@@ -416,9 +430,11 @@ def find_incomplete(folders):
     return found
 
 
-def _only_for_gguf(folder, missing):
-    """True if just the weights of the transformer are missing, because a GGUF file is used instead."""
-    return missing == ["transformer"] and [path.name for path in (folder / "transformer").glob("*")] == ["config.json"]
+def _only_settings(folder, missing, repo):
+    """True if just the weights of the missing parts are missing, because a GGUF or .safetensors file is used instead."""
+    replaceable = {"transformer", *SAME_WEIGHTS.get(repo, ())}
+    return bool(missing) and replaceable.issuperset(missing) and all(
+        [path.name for path in (folder / part).glob("*")] == ["config.json"] for part in missing)
 
 
 def size_gb(path):
@@ -433,28 +449,70 @@ def size_gb(path):
     return total / 1e9
 
 
+# %% Single files
+def is_gguf(model):
+    return str(model).lower().endswith(".gguf")
+
+
+def is_safetensors(model):
+    return str(model).lower().endswith(".safetensors")
+
+
+def list_files(folders, extension):
+    """All single files with this extension in the folders from search_folders, including the Hugging Face cache.
+
+    The parts of a model in diffusers format are left out.
+    """
+    found = {}
+    for folder in folders:
+        try:
+            in_cache = folder.name.startswith("models--")
+            for root in folder.glob("snapshots/*") if in_cache else [folder]:
+                if extension == ".safetensors" and (root / "model_index.json").is_file():
+                    continue
+                for path in root.glob("**/*" if in_cache else "*"):
+                    if path.name.lower().endswith(extension) and not re.search(r"-\d+-of-\d+\.", path.name) and path.is_file():
+                        found.setdefault(path.resolve(), path)
+        except OSError:  # such as a folder without permission
+            continue
+    return sorted(found.values())
+
+
+def find_file(model, folders):
+    """Find a GGUF or .safetensors file: a path, a file name in one of the folders, or org/repo/name.gguf.
+
+    Returns None if it isn't there.
+    """
+    path = Path(model).expanduser()
+    if path.is_file():
+        return path
+    name = re.split(r"[/\\]", str(model))[-1].lower()
+    extension, read = (".gguf", read_gguf) if is_gguf(model) else (".safetensors", read_safetensors)
+    for path in list_files(folders, extension):
+        if path.name.lower() == name:
+            if read(path) is not None:
+                return path
+            logger.warning(f"{path} is cut off or damaged, so it is not used.")
+    return None
+
+
+def download_file(model, model_dir):
+    """Download org/repo/name.gguf or .safetensors from Hugging Face. The link to the file on the website works too."""
+    from huggingface_hub import hf_hub_download
+
+    match = re.fullmatch(r"(?:https://huggingface\.co/)?(\w[\w.-]*/[\w.-]+)/(?:(?:blob|resolve)/main/)?([^:\\?]+)", str(model))
+    if match is None:
+        raise ValueError(f"{model} was not found. Give the path of the file, or download it with its Hugging Face id and "
+                         "file name, such as 'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf'.")
+    logger.info(f"{match[2]} was not found. Downloading it to {model_dir or 'the Hugging Face cache'}")
+    return Path(hf_hub_download(match[1], match[2], cache_dir=model_dir))
+
+
 # %% GGUF files
 # A GGUF file holds a compressed transformer, the part that draws the image. The other parts, such as the text encoder,
 # come from the model it was made from: the base model.
 GGUF_NUMBERS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 GGUF_STRING, GGUF_ARRAY = 8, 9
-
-
-def is_gguf(model):
-    return str(model).lower().endswith(".gguf")
-
-
-def list_gguf(folders):
-    """All .gguf files in the folders from search_folders, including those in the Hugging Face cache."""
-    found = {}
-    for folder in folders:
-        try:
-            for path in folder.glob("snapshots/**/*" if folder.name.startswith("models--") else "*"):
-                if is_gguf(path) and path.is_file():
-                    found.setdefault(path.resolve(), path)
-        except OSError:  # such as a folder without permission
-            continue
-    return sorted(found.values())
 
 
 def read_gguf(path):
@@ -541,32 +599,6 @@ def gguf_base(path, shapes=None):
     return None
 
 
-def find_gguf(model, folders):
-    """Find a GGUF file: a path, a file name in one of the folders, or org/repo/name.gguf. Returns None if it isn't there."""
-    path = Path(model).expanduser()
-    if path.is_file():
-        return path
-    name = re.split(r"[/\\]", str(model))[-1].lower()
-    for path in list_gguf(folders):
-        if path.name.lower() == name:
-            if read_gguf(path) is not None:
-                return path
-            logger.warning(f"{path} is cut off or damaged, so it is not used.")
-    return None
-
-
-def download_gguf(model, model_dir):
-    """Download org/repo/name.gguf from Hugging Face. The link to the file on the website works too."""
-    from huggingface_hub import hf_hub_download
-
-    match = re.fullmatch(r"(?:https://huggingface\.co/)?(\w[\w.-]*/[\w.-]+)/(?:(?:blob|resolve)/main/)?([^:\\?]+)", str(model))
-    if match is None:
-        raise ValueError(f"{model} was not found. Give the path of the file, or download it with its Hugging Face id and "
-                         "file name, such as 'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf'.")
-    logger.info(f"{match[2]} was not found. Downloading it to {model_dir or 'the Hugging Face cache'}")
-    return Path(hf_hub_download(match[1], match[2], cache_dir=model_dir))
-
-
 def is_gguf_repo(model):
     """True for the Hugging Face id of a repo with GGUF files, such as unsloth/FLUX.2-klein-4B-GGUF."""
     return re.fullmatch(r"\w[\w.-]*/[\w.-]+[-_.]gguf", str(model), re.IGNORECASE) is not None and not is_gguf(model)
@@ -588,7 +620,7 @@ def gguf_versions(repo, folders, base=None):
         (list of dict with version, name, gb and path, from small to large; name of the base model)
 
     """
-    on_disk = list_gguf(folders)
+    on_disk = list_files(folders, ".gguf")
     try:
         from huggingface_hub import HfApi
 
@@ -679,6 +711,201 @@ def load_gguf(path, class_name, config_dir, dtype):
     return getattr(diffusers, class_name).from_single_file(weights, config=str(config_dir), quantization_config=settings, dtype=dtype)
 
 
+# %% Safetensors files
+# ComfyUI and other apps use single files. A checkpoint of Stable Diffusion XL holds all parts of the model. For the newer
+# models there is a file with the transformer and one with the text encoder. What a file doesn't have, comes from the base model.
+CHECKPOINT_PARTS = {
+    "unet": "model.diffusion_model.",
+    "vae": "first_stage_model.",
+    "text_encoder": ("conditioner.embedders.0.", "cond_stage_model."),
+    "text_encoder_2": "conditioner.embedders.1.",
+}
+# Compressed weights that can be unpacked. Others, such as nvfp4 and w4a8, only work in ComfyUI.
+UNPACKABLE = {"float8_e4m3fn", "int8_tensorwise"}
+HELPER_TENSORS = ("comfy_quant", "weight_scale", "scale_weight", "input_scale", "scale_input", "scaled_fp8", "spiece_model")
+
+# The files with the same weights as a Hugging Face repo, by the name that they have for ComfyUI, best one first. They are
+# used instead of downloading the same weights again. Other files, such as fine-tuned versions, are only used by name.
+_KLEIN_4B = ("qwen_3_4b.safetensors",)
+_KLEIN_9B = ("qwen_3_8b.safetensors", "qwen_3_8b_fp8mixed.safetensors")
+_QWEN = ("qwen3vl_8b_bf16.safetensors", "qwen3vl_8b_int8_convrot.safetensors")
+_WAN = ("umt5_xxl_fp16.safetensors", "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "umt5_xxl_int8_convrot.safetensors")
+SAME_WEIGHTS = {
+    "stabilityai/stable-diffusion-xl-base-1.0": {part: ("sd_xl_base_1.0.safetensors",) for part in CHECKPOINT_PARTS},
+    "black-forest-labs/FLUX.2-klein-4B": {"transformer": ("flux-2-klein-4b.safetensors",), "text_encoder": _KLEIN_4B},
+    "black-forest-labs/FLUX.2-klein-base-4B": {"transformer": ("flux-2-klein-base-4b.safetensors",), "text_encoder": _KLEIN_4B},
+    "black-forest-labs/FLUX.2-klein-9B": {"transformer": ("flux-2-klein-9b.safetensors",), "text_encoder": _KLEIN_9B},
+    "black-forest-labs/FLUX.2-klein-base-9B": {"transformer": ("flux-2-klein-base-9b.safetensors",), "text_encoder": _KLEIN_9B},
+    "Qwen/Qwen-Image-2.1": {"transformer": ("qwen_image_2.1_bf16.safetensors",), "text_encoder": _QWEN},
+    "Qwen/Qwen-Image-2.1-Turbo": {"transformer": ("qwen_image_2.1_turbo_bf16.safetensors",), "text_encoder": _QWEN},
+    "Wan-AI/Wan2.1-T2V-1.3B-Diffusers": {
+        "transformer": ("wan2.1_t2v_1.3B_bf16.safetensors", "wan2.1_t2v_1.3B_fp16.safetensors"), "text_encoder": _WAN},
+    "Wan-AI/Wan2.2-TI2V-5B-Diffusers": {"transformer": ("wan2.2_ti2v_5B_fp16.safetensors",), "text_encoder": _WAN},
+}
+
+
+def safetensors_base(path):
+    """Recognize the base model of a .safetensors file from its tensors and its name.
+
+    Returns
+    -------
+    str
+        A name from MODELS or a Hugging Face id, or None if it isn't a complete file of a known image or video model.
+
+    """
+    shapes = {name: tuple(tensor["shape"]) for name, tensor in (read_safetensors(path) or {}).items()}
+    if not shapes:
+        return None
+    unet = "model.diffusion_model."
+    if shapes.get(f"{unet}input_blocks.0.0.weight") == (320, 4, 3, 3) and shapes.get(f"{unet}label_emb.0.0.weight") == (1280, 2816):
+        return None if "v_pred" in shapes else "sdxl"  # those need another scheduler
+    return gguf_base(path, shapes)
+
+
+def safetensors_parts(path):
+    """The parts of the model that are in this file: all parts of a checkpoint, or only the transformer."""
+    names = list(read_safetensors(path))
+    if not any(name.startswith("model.diffusion_model.input_blocks.") for name in names):
+        return ["transformer"]
+    return [part for part, start in CHECKPOINT_PARTS.items() if any(name.startswith(start) for name in names)]
+
+
+def _compressed_layers(file):
+    """The compressed layers of an open .safetensors file, as {name: settings}. ComfyUI stores these in one of two ways."""
+    layers = json.loads((file.metadata() or {}).get("_quantization_metadata", "{}")).get("layers", {})
+    for name in file.keys():
+        if name.endswith(".comfy_quant"):
+            layers[name.removesuffix(".comfy_quant")] = json.loads(bytes(file.get_tensor(name).tolist()))
+    return layers
+
+
+def compression(path):
+    """How the weights in a .safetensors file are compressed, as a set of names. Empty if they are not."""
+    from safetensors import safe_open
+
+    with safe_open(path, framework="pt") as file:
+        layers = _compressed_layers(file)
+    kinds = {layer.get("format", "unknown") for layer in layers.values()}
+    for name, tensor in read_safetensors(path).items():
+        layer, _, kind = name.rpartition(".")
+        if kind == "weight" and layer not in layers and not re.fullmatch(r"BF16|F16|F32|F64", tensor["dtype"]):
+            kinds.add("float8_e4m3fn" if tensor["dtype"].startswith("F8_E") else tensor["dtype"].lower())
+    return kinds
+
+
+def read_weights(path, dtype):
+    """Read all weights of a .safetensors file. Compressed ones are unpacked to dtype."""
+    from safetensors import safe_open
+
+    weights = {}
+    with safe_open(path, framework="pt") as file:
+        layers, names = _compressed_layers(file), set(file.keys())
+        for name in file.keys():
+            layer, _, kind = name.rpartition(".")
+            if kind in HELPER_TENSORS:
+                continue
+            tensor = file.get_tensor(name)
+            if kind == "weight":
+                settings = layers.get(layer, {})
+                scale = next((f"{layer}.{key}" for key in ("weight_scale", "scale_weight") if f"{layer}.{key}" in names), None)
+                if scale:
+                    tensor = tensor.float() * file.get_tensor(scale)
+                if settings.get("convrot"):
+                    tensor = _unrotate(tensor, settings.get("convrot_groupsize", 256))
+                if scale or tensor.element_size() == 1:
+                    tensor = tensor.to(dtype)
+            weights[name] = tensor
+    return weights
+
+
+def _unrotate(weight, size):
+    """Undo ConvRot: ComfyUI multiplies each group of columns by a Hadamard matrix, to lose less quality in int8."""
+    import torch
+
+    step = torch.tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]], dtype=torch.float32)
+    matrix = step
+    while len(matrix) < size:
+        matrix = torch.kron(matrix, step)
+    return (weight.reshape(len(weight), -1, size) @ matrix.T / size ** 0.5).reshape(weight.shape)
+
+
+def same_weights(repo, folders, files, variant=None, without=()):
+    """Find the files of other apps that have the same weights as the parts of a model that are not on disk yet.
+
+    Parameters
+    ----------
+    repo : str
+        Hugging Face id.
+    folders : list
+        Folders from search_folders.
+    files : list
+        The .safetensors files in there, from list_files.
+    variant, without :
+        See find_model.
+
+    Returns
+    -------
+    dict
+        The file for each part. The transformer is only taken from a file that isn't compressed.
+
+    """
+    copies = [copy for folder in _folders_of(repo, folders)
+              for copy in (_snapshots(folder) if folder.name.startswith("models--") else [folder])]
+    by_name = {}
+    for path in files:
+        by_name.setdefault(path.name.lower(), []).append(path)
+    found = {}
+    for part, names in SAME_WEIGHTS.get(repo, {}).items():
+        if part in without or any(_part_complete(copy / part, "", (variant, None)) for copy in copies):
+            continue
+        for path in (path for name in names for path in by_name.get(name.lower(), ())):
+            if read_safetensors(path) is None:
+                logger.warning(f"{path} is cut off or damaged, so it is not used.")
+            elif compression(path) <= (set() if part == "transformer" else UNPACKABLE):
+                found[part] = path
+                break
+    return found
+
+
+def load_part(weights, class_name, config_dir, dtype, quantization=None):
+    """Load one part of a model from the weights of read_weights. config_dir has its config.json."""
+    import diffusers
+    import transformers
+
+    if hasattr(diffusers, class_name):
+        model = getattr(diffusers, class_name).from_single_file(dict(weights), config=str(config_dir), dtype=dtype)
+        return model if quantization is None else _quantize(model, quantization, dtype)
+    cls = getattr(transformers, class_name)
+    if class_name.startswith("CLIPText"):  # small, so these are never compressed
+        from diffusers.loaders.single_file_utils import create_diffusers_clip_model_from_ldm
+
+        return create_diffusers_clip_model_from_ldm(cls, dict(weights), config=str(config_dir), torch_dtype=dtype)
+    if class_name == "Qwen3VLForConditionalGeneration":  # ComfyUI uses the older names
+        weights = {re.sub(r"^model\.(?!visual\.|language_model\.)", "model.language_model.", name): tensor for name, tensor in weights.items()}
+    config = cls.config_class.from_pretrained(config_dir)
+    model, info = cls.from_pretrained(None, config=config, state_dict=weights, dtype=dtype, quantization_config=quantization,
+                                      output_loading_info=True)
+    if info["missing_keys"]:
+        raise ValueError(f"The file doesn't have all weights of {class_name}, such as {sorted(info['missing_keys'])[0]}.")
+    return model
+
+
+def _quantize(model, settings, dtype):
+    """Compress a diffusers model to 4 bits. from_single_file can't do this, because it expects weights that already are."""
+    import torch
+    from diffusers.models.model_loading_utils import load_model_dict_into_meta
+    from diffusers.quantizers import DiffusersAutoQuantizer
+
+    weights = model.state_dict()
+    device_map = {"": torch.device("cuda" if torch.cuda.is_available() else "cpu")}
+    quantizer = DiffusersAutoQuantizer.from_config(settings, pre_quantized=False)
+    quantizer.preprocess_model(model=model, device_map=device_map, keep_in_fp32_modules=[])
+    load_model_dict_into_meta(model, weights, dtype=dtype, device_map=device_map, hf_quantizer=quantizer)
+    quantizer.postprocess_model(model)
+    model.hf_quantizer = quantizer
+    return model.eval()
+
+
 # %% GPU memory and model lookup
 def gpu_gb():
     """GPU memory in GB, or None without a CUDA GPU."""
@@ -763,22 +990,21 @@ def pipeline_class(repo, config, with_image, video):
     return cls
 
 
-def quantization(config, dtype, without=()):
-    """4-bit settings for the image model and the text encoders, except for the parts in without."""
+def quantization(config, dtype):
+    """4-bit settings for the image model and the text encoders, as {part: settings}."""
     from diffusers import BitsAndBytesConfig as DiffusersBnb
-    from diffusers.quantizers import PipelineQuantizationConfig
     from transformers import BitsAndBytesConfig as TransformersBnb
 
     bnb = {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": dtype}
     mapping = {}
     for name, value in config.items():
-        if not isinstance(value, (list, tuple)) or value[0] is None or name in without:
+        if not isinstance(value, (list, tuple)) or value[0] is None:
             continue
         if name.startswith(("transformer", "unet")):
             mapping[name] = DiffusersBnb(**bnb)
         elif name.startswith("text_encoder"):
             mapping[name] = TransformersBnb(**bnb)
-    return PipelineQuantizationConfig(quant_mapping=mapping)
+    return mapping
 
 
 # %% Images and video
