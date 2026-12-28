@@ -36,7 +36,7 @@ fox.save('fox.png')
 model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 ```
 
-**Contents:** [Features](#key-features) · [Installation](#installation) · [Examples](#examples) · [Command line](#command-line) · [Models](#choose-a-model) · [Model storage](#where-models-are-stored) · [GPU memory](#gpu-memory)
+**Contents:** [Features](#key-features) · [Installation](#installation) · [Examples](#examples) · [Command line](#command-line) · [Models](#choose-a-model) · [Model storage](#where-models-are-stored) · [Safetensors files](#safetensors-files) · [GPU memory](#gpu-memory)
 
 ---
 
@@ -136,6 +136,20 @@ model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', quant='Q4_K_M', model_di
 ```
 
 See [GGUF files](#gguf-files) for what else is downloaded.
+
+##### Use a .safetensors file, such as those of ComfyUI
+
+A Stable Diffusion XL checkpoint, or a FLUX.2, Qwen-Image-2.1 or Wan model, works the same way as a GGUF file:
+
+```python
+model = pixmotion(model='D:/ComfyUI/models/checkpoints/my_sdxl.safetensors')
+
+# Or only its name, to search for it in model_dir or in the folders of ComfyUI and other apps
+model = pixmotion(model='my_sdxl.safetensors')
+```
+
+You don't need to download a model twice. If ComfyUI already has the files of `sdxl`, `qwen-2.1` or another model in the
+[list](#choose-a-model), pixmotion uses them and only downloads the rest. See [Safetensors files](#safetensors-files).
 
 ##### Create and edit images
 
@@ -250,8 +264,27 @@ model.remove_leftovers('flux2-klein-4b')   # removes partial files of old downlo
 
 Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
 the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`).
-For a folder with another name, pass its path as `model`. Single `.safetensors` files, such as the checkpoints of ComfyUI, are not
-used.
+For a folder with another name, pass its path as `model`. Single files are found too, see below.
+
+---
+
+### Safetensors files
+
+ComfyUI stores a model as one or more `.safetensors` files, in `checkpoints`, `diffusion_models`, `text_encoders` and `vae`.
+pixmotion reads them where they are, without copying them:
+
+| Model | Used from single files | Always downloaded |
+|---|---|---|
+| Stable Diffusion XL | the whole checkpoint | small settings files |
+| FLUX.2 klein, Qwen-Image-2.1, Wan 2.1 1.3B and Wan 2.2 5B | the transformer and the text encoder | the VAE and settings files, 0.2 to 3 GB |
+
+- With a name such as `model='qwen-2.1'`, the original files of ComfyUI are recognized by their file name, such as
+  `qwen_image_2.1_bf16.safetensors` and `qwen3vl_8b_bf16.safetensors`. `model.models()` shows `shared` for these models.
+- Fine-tuned versions are only used if you pass the file as `model`. For a fast version of Stable Diffusion XL, such as Turbo or
+  Lightning, also set `steps` and `guidance_scale` as its page recommends.
+- Compressed files with `fp8` or `int8` in their name work, but are unpacked first. So they save disk space, not memory. Such a
+  transformer is only used if you pass it as `model`. To save memory, use `memory='4bit'` or a GGUF file.
+- Files with `fp4`, `nvfp4` or `w4a8` in their name only work in ComfyUI, as do LoRA files, Stable Diffusion 1.5 and v-prediction models.
 
 ---
 

@@ -295,12 +295,12 @@ class TestGguf(unittest.TestCase):
     def test_download(self):
         with mock.patch('huggingface_hub.hf_hub_download', return_value='x') as download:
             for name in ('org/repo-GGUF/sub/a.gguf', 'https://huggingface.co/org/repo-GGUF/blob/main/sub/a.gguf'):
-                utils.download_gguf(name, self.root)
+                utils.download_file(name, self.root)
                 self.assertEqual(download.call_args.args, ('org/repo-GGUF', 'sub/a.gguf'))
             download.reset_mock()
             for name in ('a.gguf', 'D:/models/a.gguf', 'D:\\models\\sub\\a.gguf', './models/sub/a.gguf', '/models/sub/a.gguf'):
                 with self.assertRaises(ValueError):
-                    utils.download_gguf(name, self.root)
+                    utils.download_file(name, self.root)
             download.assert_not_called()
     def test_preset(self):
         write_gguf(self.root / 'wan.gguf', WAN)
@@ -411,6 +411,193 @@ class TestGguf(unittest.TestCase):
         with torch.inference_mode():
             expected, result = original(**inputs)[0], loaded(**inputs)[0]
         self.assertLess((result - expected).abs().max(), 0.05 * expected.abs().max())
+
+
+def rotate(weight, size):
+    """ConvRot, as ComfyUI does it."""
+    import torch
+
+    matrix = step = torch.tensor([[1., 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]])
+    while len(matrix) < size:
+        matrix = torch.kron(matrix, step)
+    return (weight.reshape(-1, size) @ matrix.T / size ** 0.5).reshape(weight.shape)
+
+
+def compress(weights, kind):
+    """Compress the matrices with at least 16 columns like the files of ComfyUI. Returns the tensors and the metadata."""
+    import torch
+
+    tensors, layers = {}, {}
+    for name, value in weights.items():
+        layer = name.removesuffix('.weight')
+        if value.ndim != 2 or value.shape[1] % 16 or 'norm' in name:
+            tensors[name] = value.contiguous()
+            continue
+        if kind == 'int8':
+            value, settings = rotate(value, 16), {'format': 'int8_tensorwise', 'convrot': True, 'convrot_groupsize': 16}
+            scale = value.abs().amax(1, keepdim=True) / 127
+            tensors[name] = (value / scale).round().to(torch.int8)
+            tensors[f'{layer}.comfy_quant'] = torch.tensor(list(json.dumps(settings).encode()), dtype=torch.uint8)
+        else:
+            scale = value.abs().max() / 400
+            tensors[name] = (value / scale).to(torch.float8_e4m3fn)
+            layers[layer] = {'format': 'float8_e4m3fn'}
+        tensors[f'{layer}.{"scale_weight" if kind == "old fp8" else "weight_scale"}'] = scale
+    return tensors, {'_quantization_metadata': json.dumps({'layers': layers})} if kind == 'fp8' else None
+
+
+class TestSafetensors(unittest.TestCase):
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def write(self, name, tensors, metadata=None):
+        """Write a file with these tensors, or with empty tensors of these shapes."""
+        import torch
+        from safetensors.torch import save_file
+
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tensors = {key: torch.zeros(value, dtype=torch.bfloat16) if isinstance(value, tuple) else value for key, value in tensors.items()}
+        save_file(tensors, path, metadata)
+        return path
+
+    SDXL = {'model.diffusion_model.input_blocks.0.0.weight': (320, 4, 3, 3), 'model.diffusion_model.label_emb.0.0.weight': (1280, 2816)}
+    OTHERS = {'first_stage_model.x': (1,), 'conditioner.embedders.0.x': (1,), 'conditioner.embedders.1.x': (1,)}
+
+    def test_recognize_base(self):
+        files = {
+            'flux-2-klein-4b.safetensors': (FLUX2, 'flux2-klein-4b'),
+            'qwen_image_2.1_turbo_bf16.safetensors': (QWEN, 'qwen-2.1-turbo'),
+            'wan.safetensors': (WAN, 'wan2.2-5b'),
+            'my_sdxl.safetensors': ({**self.SDXL, **self.OTHERS}, 'sdxl'),
+            'v_pred.safetensors': ({**self.SDXL, **self.OTHERS, 'v_pred': (1,)}, None),
+            'lora.safetensors': ({'lora_unet_x.lora_down.weight': (4, 4)}, None),
+        }
+        for name, (tensors, base) in files.items():
+            path = self.write(name, tensors)
+            self.assertEqual(utils.safetensors_base(path), base, name)
+        model = pixmotion(model_dir=self.root)
+        self.assertEqual(model.find_model('my_sdxl.safetensors'), self.root / 'my_sdxl.safetensors')
+        preset = model._preset('my_sdxl.safetensors')
+        self.assertEqual((preset['base'], set(preset['files'])), ('sdxl', set(utils.CHECKPOINT_PARTS)))
+        self.assertEqual(set(model._preset('wan.safetensors')['files']), {'transformer'})
+        self.assertEqual(set(pixmotion()._preset(self.write('unet.safetensors', self.SDXL))['files']), {'unet'})
+        model.models()
+        with self.assertRaises(ValueError):
+            model._preset('lora.safetensors')
+        path.write_bytes(path.read_bytes()[:-1])
+        self.assertIsNone(utils.safetensors_base(path))
+        self.assertIsNone(model.find_model('lora.safetensors'))
+
+    def test_same_weights(self):
+        import torch
+
+        def found():
+            files = utils.list_files(utils.list_folders(self.root), '.safetensors')
+            return utils.same_weights('Qwen/Qwen-Image-2.1', utils.list_folders(self.root), files)
+
+        compressed = compress({'x.weight': torch.ones(4, 16)}, 'int8')[0]
+        self.write('diffusion_models/qwen_image_2.1_int8_convrot.safetensors', compressed)
+        self.write('diffusion_models/my_qwen_image_2.1.safetensors', QWEN)
+        self.assertEqual(found(), {})  # compressed or changed, so only used when asked for
+        small = self.write('text_encoders/qwen3vl_8b_int8_convrot.safetensors', compressed)
+        self.assertEqual(found(), {'text_encoder': small})
+        full = self.write('text_encoders/qwen3vl_8b_bf16.safetensors', {'x.weight': (4, 16)})
+        transformer = self.write('diffusion_models/qwen_image_2.1_bf16.safetensors', QWEN)
+        self.assertEqual(found(), {'text_encoder': full, 'transformer': transformer})
+        self.assertEqual(pixmotion(model_dir=self.root)._same_weights(utils.preset('qwen-2.1'), ('transformer',)), {'text_encoder': full})
+        # What is already there in diffusers format comes first.
+        copy = self.root / 'models--Qwen--Qwen-Image-2.1' / 'snapshots' / 'abc'
+        (copy / 'text_encoder').mkdir(parents=True)
+        (copy / 'model_index.json').write_text('{}')
+        (copy / 'text_encoder' / 'config.json').write_text('{}')
+        self.assertEqual(set(found()), {'text_encoder', 'transformer'})
+        write_weights(copy / 'text_encoder' / 'model.safetensors')
+        self.assertEqual(set(found()), {'transformer'})
+
+    def test_compression(self):
+        import torch
+
+        weights = {'a.weight': torch.randn(8, 32), 'a.bias': torch.randn(8), 'norm.weight': torch.randn(8)}
+        for kind in ('fp8', 'old fp8', 'int8'):
+            path = self.write('x.safetensors', *compress(weights, kind))
+            self.assertLessEqual(utils.compression(path), utils.UNPACKABLE)
+            result = utils.read_weights(path, torch.float32)
+            self.assertEqual(set(result), set(weights))
+            for name, value in weights.items():
+                self.assertLess((result[name] - value).norm(), 0.05 * value.norm(), (kind, name))
+        note = torch.tensor(list(b'{"format": "nvfp4"}'), dtype=torch.uint8)
+        path = self.write('nvfp4.safetensors', {**WAN, 'a.weight': torch.zeros(4, 4, dtype=torch.uint8), 'a.comfy_quant': note})
+        self.assertEqual(utils.compression(path), {'nvfp4'})
+        with self.assertRaisesRegex(ValueError, 'nvfp4'):
+            pixmotion()._preset(path)
+
+    def test_load_text_encoders(self):
+        import torch
+        from transformers import Qwen3Config, Qwen3ForCausalLM, Qwen3VLConfig, Qwen3VLForConditionalGeneration, UMT5Config, UMT5EncoderModel
+
+        text = dict(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=1, num_attention_heads=2,
+                    num_key_value_heads=2, head_dim=16)
+        vision = dict(depth=1, hidden_size=32, intermediate_size=64, num_heads=2, out_hidden_size=32, deepstack_visual_indexes=[0])
+        rope = {'rope_type': 'default', 'mrope_section': [4, 2, 2], 'rope_theta': 10000.}
+        models = [
+            Qwen3ForCausalLM(Qwen3Config(**text)),
+            Qwen3VLForConditionalGeneration(Qwen3VLConfig(text_config={**text, 'rope_scaling': rope}, vision_config=vision)),
+            UMT5EncoderModel(UMT5Config(vocab_size=64, d_model=32, d_kv=16, d_ff=64, num_layers=1, num_heads=2)),
+        ]
+        ids = torch.arange(1, 9)[None]
+        for original in models:
+            name = type(original).__name__
+            original.eval().config.save_pretrained(self.root / name)
+            weights = {key.replace('language_model.', ''): value.clone() for key, value in original.state_dict().items()}
+            for kind in ('full', 'int8'):
+                tensors, metadata = (weights, None) if kind == 'full' else compress(weights, kind)
+                path = self.write('x.safetensors', tensors, metadata)
+                loaded = utils.load_part(utils.read_weights(path, torch.float32), name, self.root / name, torch.float32)
+                with torch.inference_mode():
+                    expected, result = original(ids)[0], loaded(ids)[0]
+                self.assertLess((result - expected).norm(), (0.1 if kind == 'int8' else 1e-5) * expected.norm(), (name, kind))
+            del tensors[next(key for key in tensors if key.endswith('.weight') and 'norm' in key)]
+            path = self.write('x.safetensors', tensors, metadata)
+            with self.assertRaises(ValueError):
+                utils.load_part(utils.read_weights(path, torch.float32), name, self.root / name, torch.float32)
+
+
+class TestLoadCheckpoint(unittest.TestCase):
+
+    def test_load(self):
+        """A whole checkpoint comes from the file, and only the settings from the base model."""
+        import torch
+        from diffusers import StableDiffusionXLPipeline
+        from safetensors.torch import save_file
+
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder).resolve()
+            shapes = {**TestSafetensors.SDXL, **TestSafetensors.OTHERS}
+            save_file({name: torch.zeros(shape) for name, shape in shapes.items()}, folder / 'sd_xl_base_1.0.safetensors')
+            base = folder / 'models--stabilityai--stable-diffusion-xl-base-1.0' / 'snapshots' / 'abc'
+            parts = {'unet': 'UNet2DConditionModel', 'vae': 'AutoencoderKL', 'text_encoder': 'CLIPTextModel',
+                     'text_encoder_2': 'CLIPTextModelWithProjection', 'scheduler': 'EulerDiscreteScheduler'}
+            for part in parts:
+                (base / part).mkdir(parents=True)
+                (base / part / 'config.json').write_text('{}')
+            index = {'_class_name': 'StableDiffusionXLPipeline', **{part: ['x', name] for part, name in parts.items()}}
+            (base / 'model_index.json').write_text(json.dumps(index))
+            for name in ('sdxl', 'sd_xl_base_1.0.safetensors'):
+                model = pixmotion(model=name, model_dir=folder, memory='full')
+                with mock.patch.object(utils, 'gpu_gb', return_value=24), mock.patch.object(torch.cuda, 'empty_cache'), \
+                        mock.patch.object(utils, 'load_part', side_effect=lambda weights, name, *args: name) as load_part, \
+                        mock.patch.object(StableDiffusionXLPipeline, 'from_pretrained') as from_pretrained:
+                    model.load()
+                self.assertEqual(load_part.call_count, 4)
+                self.assertEqual(from_pretrained.call_args.args, (str(base),))
+                loaded = from_pretrained.call_args.kwargs
+                self.assertEqual({part: loaded[part] for part in utils.CHECKPOINT_PARTS}, {part: parts[part] for part in utils.CHECKPOINT_PARTS})
+                self.assertNotIn('variant', loaded)
+            self.assertEqual(model.incomplete_models(), [])
 
 
 class TestKnownFolders(unittest.TestCase):

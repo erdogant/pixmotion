@@ -54,6 +54,12 @@ model.find_model()
 # Shows the GGUF files that can be used
 model.models()
 
+# %% Use a .safetensors file, such as a Stable Diffusion XL checkpoint of ComfyUI
+# Its path, or only its name to search for it in model_dir. None searches the folders of ComfyUI and other apps.
+model = pixmotion(model='sd_xl_base_1.0.safetensors', model_dir=None)
+model.text2image('A red fox in the snow', seed=42)
+model.show()
+
 # %% Only download, without loading the model (this also works without a GPU)
 from huggingface_hub import snapshot_download
 model_dir = r'D:/pixmotion'
