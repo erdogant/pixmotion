@@ -19,5 +19,6 @@ Added
 * Without ``model_dir``, the folders of ComfyUI, LM Studio, Stability Matrix and InvokeAI are searched too
 * Unfinished downloads are resumed where they are, with a message
 * GGUF files of FLUX.2, Qwen-Image-2.1 and Wan can be used as ``model``
+* ``quant='auto'`` and ``gguf_versions``: choose the best version in a repo with GGUF files for the GPU
 * ``save``: save the last images or the last video
 * Command line: ``pixmotion text2image ...`` and the other methods
