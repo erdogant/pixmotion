@@ -16,7 +16,6 @@ import json
 import math
 import os
 import re
-import shutil
 import struct
 from dataclasses import dataclass
 from pathlib import Path
@@ -645,33 +644,6 @@ def download_file(model, model_dir, plain_files=False):
                 (Path(model_dir) / folder).rmdir()
             except OSError:  # not empty
                 break
-    return target
-
-
-def save_file(path, model_dir):
-    """Put a file of the Hugging Face cache in model_dir as a normal file, without downloading it again.
-
-    On the same drive this takes no extra space, because both names share the same data (a hard link). Removing one of
-    them keeps the other. On another drive it is copied. Returns the new path, or the old one if that fails.
-    """
-    source, target = Path(path).resolve(), Path(model_dir) / Path(path).name
-    if target.is_file() and target.stat().st_size == source.stat().st_size:
-        return target
-    part = target.with_name(target.name + ".part")
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        part.unlink(missing_ok=True)
-        try:
-            os.link(source, part)
-        except OSError:  # another drive, or one without hard links
-            logger.info(f"Copying {target.name} from the Hugging Face cache to {model_dir}")
-            shutil.copyfile(source, part)
-        os.replace(part, target)
-    except OSError as error:
-        part.unlink(missing_ok=True)
-        logger.warning(f"Could not save {target}, so {path} is used: {error}")
-        return Path(path)
-    logger.info(f"Saved {target}. It was already in the Hugging Face cache, so it is not downloaded again.")
     return target
 
 
