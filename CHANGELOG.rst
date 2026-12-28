@@ -12,6 +12,7 @@ Added
 
 * Empty Python project directory structure
 * Class ``pixmotion`` with ``text2image``, ``text_image2image``, ``text2video``, ``text_image2video`` and ``cartoonize``
+* ``text2image`` and ``text_image2image`` return one image, or a list if ``n`` is more than 1
 * ``model_dir``: search a directory recursively for models before downloading
 * ``find_model``: check whether a model is already on disk
 * ``incomplete_models``: show incomplete models and leftover files that can be deleted
@@ -21,6 +22,7 @@ Added
 * GGUF files of FLUX.2, Qwen-Image-2.1 and Wan can be used as ``model``
 * ``model='gguf'``: use the best GGUF file on disk. A file name also works without its extension
 * ``quant='auto'`` and ``gguf_versions``: choose the best version in a repo with GGUF files for the GPU
+* ``plain_files``: save downloads as normal files in ``model_dir``, instead of in the layout of the Hugging Face cache
 * ``.safetensors`` files of Stable Diffusion XL, FLUX.2, Qwen-Image-2.1 and Wan can be used as ``model``
 * Files that ComfyUI already has are used instead of downloading the same weights again
 * ``save``: save the last images or the last video

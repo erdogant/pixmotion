@@ -186,6 +186,56 @@ class TestFindModel(unittest.TestCase):
         folder = self.cached()
         self.assertEqual(model._locate(REPO, {'variant': 'fp16'}), (str(folder), {}))
 
+    def test_plain_model(self):
+        online = make_model(self.root / 'online', weights=['diffusion_pytorch_model.safetensors', 'diffusion_pytorch_model.fp16.safetensors',
+                                                           'diffusion_pytorch_model.bin', 'openvino_model.bin'])
+        (online / 'README.md').touch()
+        names = [path.relative_to(online).as_posix() for path in online.rglob('*') if path.is_file()]
+        folder = self.root / 'models' / 'Tiny-Model'
+        folder.parent.mkdir()
+
+        def fetch(repo, name, local_dir, cache_dir):
+            (Path(local_dir) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(local_dir) / name).write_bytes((online / name).read_bytes())
+
+        def files(path):
+            return {file.relative_to(path).as_posix() for file in path.rglob('*') if file.is_file()}
+
+        def locate(variant='fp16', **kwargs):
+            return pixmotion(model_dir=folder.parent, plain_files=True)._locate(REPO, {'variant': variant}, **kwargs)
+
+        settings = {'model_index.json', 'scheduler/scheduler_config.json', 'unet/config.json'}
+        info = SimpleNamespace(siblings=[SimpleNamespace(rfilename=name) for name in names])
+        with mock.patch('huggingface_hub.HfApi.model_info', return_value=info) as online_info, \
+                mock.patch('huggingface_hub.hf_hub_download', side_effect=fetch):
+            # Without a part that comes from a GGUF file, only its settings are downloaded.
+            self.assertEqual(locate(without=('unet',)), (str(folder), {'variant': 'fp16'}))
+            self.assertEqual(files(folder), settings)
+            # The rest is added later, also after moving the folder, and only in one format.
+            (folder.parent / 'mine').mkdir()
+            moved = folder.rename(folder.parent / 'mine' / 'Tiny-Model')
+            self.assertEqual(locate(), (str(moved), {'variant': 'fp16'}))
+            self.assertEqual(files(moved), settings | {'unet/diffusion_pytorch_model.fp16.safetensors'})
+            self.assertEqual(online_info.call_count, 2)
+            self.assertEqual(locate(), (str(moved), {'variant': 'fp16'}))  # complete, so nothing is downloaded
+            self.assertEqual(online_info.call_count, 2)
+            # Weights in an unknown format are left to diffusers.
+            info.siblings = [item for item in info.siblings if 'diffusion' not in item.rfilename]
+            (moved / 'unet' / 'diffusion_pytorch_model.fp16.safetensors').unlink()
+            self.assertEqual(locate()[1]['cache_dir'], str(folder.parent))
+
+    def test_choose_files(self):
+        parts = {'vae': 'VAE', 'text': 'Encoder', 'tokenizer': 'Tokenizer', 'transformer': 'Transformer'}
+        shards = [f'text/model-0000{number}-of-00002.safetensors' for number in (1, 2)]
+        weights = ['vae/diffusion_pytorch_model.safetensors', 'text/model.safetensors.index.json', *shards]
+        settings = ['transformer/config.json', 'vae/config.json', 'text/config.json', 'tokenizer/tokenizer.json']
+        extra = ['transformer/diffusion_pytorch_model.safetensors', 'vae/diffusion_pytorch_model.fp16.safetensors',
+                 'text/pytorch_model.bin', 'text/pytorch_model.bin.index.fp16.json', 'vae_1_0/config.json', 'all.safetensors']
+        # Not every part has fp16 weights, so the standard ones are used.
+        found = utils.choose_files(settings + weights + extra, parts, 'fp16', without=('transformer',))
+        self.assertEqual((sorted(found[0]), sorted(found[1]), found[2]), (sorted(settings), sorted(weights), None))
+        self.assertIsNone(utils.choose_files(settings + weights, parts))
+
     def test_known_folders_without_model_dir(self):
         with mock.patch.object(utils, 'known_model_dirs', return_value={self.root: 'ComfyUI'}):
             model = pixmotion(model=REPO)
@@ -302,6 +352,55 @@ class TestGguf(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     utils.download_file(name, self.root)
             download.assert_not_called()
+
+    def test_plain_file(self):
+        def fake_download(repo, name, local_dir):
+            return str(write_gguf(Path(local_dir) / name, WAN))
+
+        def use(name):
+            return pixmotion(model_dir=self.root, plain_files=True)._preset(name)['gguf']
+
+        with mock.patch('huggingface_hub.hf_hub_download', side_effect=fake_download) as download:
+            # The file gets its own name, without the folders of the repo.
+            self.assertEqual(use('org/Wan-GGUF/split/unet/wan.gguf'), self.root / 'wan.gguf')
+            self.assertEqual([path.name for path in self.root.iterdir()], ['wan.gguf'])
+            # It is found again after moving it.
+            (self.root / 'my own').mkdir()
+            moved = (self.root / 'wan.gguf').rename(self.root / 'my own' / 'wan.gguf')
+            self.assertEqual(use('org/Wan-GGUF/split/unet/wan.gguf'), moved)
+            download.assert_called_once()
+        with self.assertRaisesRegex(ValueError, 'model_dir'):
+            pixmotion(plain_files=True)
+
+    def test_plain_file_from_cache(self):
+        blob = write_gguf(self.root / 'blobs' / '123', WAN)
+        cached = self.root / 'models--org--Wan-GGUF' / 'snapshots' / 'abc' / 'wan.gguf'
+        cached.parent.mkdir(parents=True)
+        try:
+            cached.symlink_to(blob)
+        except OSError:  # Windows without developer mode
+            blob.rename(cached)
+        content, name, target = cached.read_bytes(), 'org/Wan-GGUF/wan.gguf', self.root / 'wan.gguf'
+
+        def use(model):
+            return pixmotion(model_dir=self.root, plain_files=True)._preset(model)['gguf']
+
+        self.assertEqual(pixmotion(model_dir=self.root, plain_files=True).find_model(name), cached)  # only looks
+        self.assertEqual(use(str(cached)), cached)  # a path is used where it is
+        self.assertFalse(target.exists())
+        # Without space for a copy, the one in the cache is used.
+        with mock.patch('os.link', side_effect=OSError), mock.patch('shutil.copyfile', side_effect=OSError('No space')):
+            self.assertEqual(use(name), cached)
+        self.assertEqual([path for path in self.root.iterdir() if path.is_file()], [])
+        for link in (os.link, mock.Mock(side_effect=OSError)):  # on the same drive, and on another one
+            with mock.patch('os.link', link):
+                self.assertEqual(use(name), target)
+            self.assertFalse(target.is_symlink())
+            self.assertEqual(target.read_bytes(), content)
+            self.assertEqual([path for path in self.root.iterdir() if path.is_file()], [target])
+            self.assertEqual(use(name), target)  # comes before the one in the cache
+            target.unlink()
+
     def test_preset(self):
         write_gguf(self.root / 'wan.gguf', WAN)
         other = write_gguf(self.root / 'other.gguf', {'x': (1, 1)})
@@ -707,13 +806,19 @@ class TestMethods(unittest.TestCase):
         images = self.model.text2image('fox', width=100, height=70, n=2, seed=1)
         self.assertEqual([image.size for image in images], [(96, 64)] * 2)
         self.assertEqual(self.pipe.call['steps'], 30)
+        # One image is returned as it is, not in a list.
+        image = self.model.text2image('fox', width=100, height=70)
+        self.assertEqual(image.size, (96, 64))
+        self.assertEqual(self.model.results, [image])
         with self.assertRaises(ValueError):
             self.model.text2image('fox', not_an_option=1)
 
     def test_text_image2image(self):
-        images = self.model.text_image2image('night', Image.new('RGB', (300, 200)), resolution=512, strength=0.4)
-        self.assertEqual(images[0].size, (640, 416))
+        photo = Image.new('RGB', (300, 200))
+        image = self.model.text_image2image('night', photo, resolution=512, strength=0.4)
+        self.assertEqual(image.size, (640, 416))
         self.assertEqual(self.pipe.call['strength'], 0.4)
+        self.assertEqual(len(self.model.text_image2image('night', photo, n=2)), 2)
         with self.assertRaises(ValueError):
             self.model.text_image2image('night', [])
 
@@ -789,10 +894,12 @@ class TestPackage(unittest.TestCase):
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as folder:
             image = Image.new('RGB', (32, 32))
-            with mock.patch.object(pixmotion, 'text2image', return_value=[image]) as text2image:
+            with mock.patch.object(pixmotion, 'load', return_value=FakePipe()) as load:
                 main(['text2image', 'fox', '--turbo', '--seed', '3', '-o', f'{folder}/fox.png'])
-            self.assertEqual(text2image.call_args.kwargs['model'], utils.MODEL_TURBO)
-            self.assertTrue(Path(folder, 'fox.png').exists())
+                self.assertEqual(load.call_args.args[0], utils.MODEL_TURBO)
+                main(['text2image', 'fox', '--model', 'sdxl', '-n', '2', '-o', f'{folder}/two.png'])
+                main(['text_image2image', 'night', '--model', 'sdxl', '-i', f'{folder}/fox.png', '-o', f'{folder}/night.png'])
+            self.assertEqual({path.name for path in Path(folder).iterdir()}, {'fox.png', 'two_1.png', 'two_2.png', 'night.png'})
             image.info.update(style='comic', seed=3)
             with mock.patch.object(pixmotion, 'cartoonize', return_value=[image]):
                 main(['cartoonize', '-i', 'photo.png', '--output-folder', f'{folder}/out'])

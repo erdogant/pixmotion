@@ -13,7 +13,7 @@ Saving
     model = pixmotion()
 
     # One image
-    fox = model.text2image('A red fox in the snow')[0]
+    fox = model.text2image('A red fox in the snow')
     model.save('d:/temp/fox.png')
 
     # Several images: fox_cartoon_anime.png, fox_cartoon_comic.png, ...

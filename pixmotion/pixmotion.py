@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 class pixmotion():
     """Create and edit images, and make short videos, with a model you can switch."""
 
-    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None, base_model=None, quant='auto'):
+    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None, base_model=None, quant='auto', plain_files=False):
         """Initialize pixmotion with user-defined parameters.
 
         The weights are loaded on the first call and stay loaded for later calls. Using another model replaces it.
@@ -61,6 +61,12 @@ class pixmotion():
             Only for model='gguf' and a repo with GGUF files, such as model='unsloth/FLUX.2-klein-4B-GGUF': the version to use, such as
             'Q4_K_M'. A higher number has a better quality and needs more memory. 'auto' uses the best one on disk that
             fits on the GPU, or else downloads the best one that fits. See gguf_versions().
+        plain_files : bool, default=False
+            How to save new downloads in model_dir, which must be set:
+            - False: in the layout of the Hugging Face cache, with the data in 'blobs' folders. Models can share files.
+            - True: as normal files. A GGUF or .safetensors file is saved in model_dir under its own name. The other parts,
+              such as the text encoder, go into a folder with the name of their model, such as 'Qwen-Image-2.1-Turbo'. You
+              can move the file and the folder to other places in model_dir, but keep their names.
 
         Returns
         -------
@@ -70,8 +76,8 @@ class pixmotion():
         --------
         >>> from pixmotion import pixmotion
         >>> model = pixmotion(model='flux2-klein-4b', model_dir='D:/models/pixmotion')
-        >>> fox = model.text2image('A red fox in the snow', seed=42)[0]
-        >>> night = model.text_image2image('Make it night time', fox)[0]
+        >>> fox = model.text2image('A red fox in the snow', seed=42)
+        >>> night = model.text_image2image('Make it night time', fox)
         >>> model.show()
         >>> model.save('fox_night.png')
         >>> model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
@@ -81,6 +87,8 @@ class pixmotion():
         >>> model = pixmotion(model='D:/ComfyUI/models/checkpoints/my_sdxl.safetensors')
         >>> # Choose the best GGUF file for this GPU
         >>> model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models')
+        >>> # Save downloads as normal files, which you can organize yourself
+        >>> model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models', plain_files=True)
         >>> # The best GGUF file that is already on disk
         >>> model = pixmotion(model='gguf', model_dir='D:/models')
 
@@ -91,10 +99,13 @@ class pixmotion():
         """
         if memory not in utils.MEMORY_MODES:
             raise ValueError(f"memory must be one of {utils.MEMORY_MODES}, got {memory!r}")
+        if plain_files and model_dir is None:
+            raise ValueError("plain_files=True needs a model_dir to save the files in")
         self.model = model
         self.video_model = video_model
         self.memory = memory
         self.model_dir = None if model_dir is None else Path(model_dir).expanduser()
+        self.plain_files = plain_files
         self.base_model = base_model
         self.quant = quant
         self.results = None
@@ -126,7 +137,7 @@ class pixmotion():
 
         Returns
         -------
-        list of PIL images.
+        PIL image, or a list of PIL images if n is more than 1.
 
         """
         model = self._resolve(model or self.model, memory)
@@ -134,9 +145,7 @@ class pixmotion():
         width, height = width // 32 * 32, height // 32 * 32
         options = {"width": width, "height": height, "num_images_per_prompt": n, **options}
         self.results = self._run(pipe, model, prompt, steps, seed, options).images
-        # Return
-        if self.results and len(self.results)>0:
-            return self.results[0]
+        return self.results[0] if len(self.results) == 1 else self.results
 
     def text_image2image(self, prompt, images, resolution=1024, steps=None, seed=None, n=1, model=None, memory=None, **options):
         """Edit or combine images with a text prompt.
@@ -157,7 +166,7 @@ class pixmotion():
 
         Returns
         -------
-        list of PIL images.
+        PIL image, or a list of PIL images if n is more than 1.
 
         """
         if isinstance(images, (str, Path, Image.Image)):
@@ -181,10 +190,7 @@ class pixmotion():
             size = {k: v for k, v in (("width", width), ("height", height)) if k in accepted}
             options = {"image": images, **size, **options}
         self.results = self._run(pipe, model, prompt, steps, seed, {"num_images_per_prompt": n, **options}).images
-
-        # Return
-        if self.results and len(self.results)>0:
-            return self.results[0]
+        return self.results[0] if len(self.results) == 1 else self.results
 
     def text2video(self, prompt, width=None, height=None, seconds=5, steps=None, seed=None, model=None, memory=None, **options):
         """Create a short video from a text prompt.
@@ -271,7 +277,7 @@ class pixmotion():
         original = utils.open_image(image, keep_alpha=False)
         image = original.resize(utils.size_like(original, 1024 * 1024), Image.Resampling.LANCZOS)
         if self._filter is None:
-            self._filter = utils.load_filter(self.model_dir)
+            self._filter = utils.load_filter(self.model_dir, self.plain_files)
         utils.check_image(image, self._filter, "input picture")
 
         pipe = self.load(utils.CARTOON_MODEL, memory, with_image=True)
@@ -338,13 +344,13 @@ class pixmotion():
         chosen = (*files, "transformer") if gguf else tuple(files)
         files.update(self._same_weights(preset, chosen))
         replaced = tuple(dict.fromkeys((*chosen, *files)))
-        source, load_options = self._locate(repo, preset.get("load", {}), without=replaced)
-        cache = {k: v for k, v in load_options.items() if k == "cache_dir"}
         try:
+            source, load_options = self._locate(repo, preset.get("load", {}), without=replaced)
+            cache = {k: v for k, v in load_options.items() if k == "cache_dir"}
             config = DiffusionPipeline.load_config(source, **cache)
         except OSError as error:
             raise RuntimeError(
-                f"Could not read {source} as a diffusers model. If it needs a login, accept its terms on "
+                f"Could not read {repo} as a diffusers model. If it needs a login, accept its terms on "
                 f"https://huggingface.co/{repo} and run: hf auth login\n{error}"
             ) from error
         if gguf and ("transformer" not in config or config.get("transformer_2", (None,))[0]):
@@ -825,10 +831,13 @@ class pixmotion():
             return utils.preset(model)
         key = (str(model), self.base_model, self.quant)
         if key not in self._single:
+            by_name = is_repo or not Path(model).expanduser().is_file()  # a path is used where it is
             if is_repo:
                 _, chosen, _ = self._choose_gguf(model, memory)
                 model = chosen["path"] or f"{model}/{chosen['name']}"
-            path = utils.find_file(model, self._folders()) or utils.download_file(model, self.model_dir)
+            path = utils.find_file(model, self._folders()) or utils.download_file(model, self.model_dir, self.plain_files)
+            if self.plain_files and by_name and utils.in_hf_cache(path):
+                path = utils.save_file(path, self.model_dir)
             gguf = utils.is_gguf(path)
             if (utils.read_gguf if gguf else utils.read_safetensors)(path) is None:
                 raise ValueError(f"{path} is cut off or damaged. Download it again.")
@@ -902,6 +911,12 @@ class pixmotion():
             if variant:
                 load_options["variant"] = variant
             return str(found), load_options
+        if self.plain_files:
+            plain = utils.download_model(repo, self.model_dir, folders, load_options.get("variant"), without)
+            if plain:
+                source, variant = plain
+                load_options.pop("variant", None)
+                return str(source), {**load_options, **({"variant": variant} if variant else {})}
         cache_dir = utils.download_dir(repo, self.model_dir, folders)
         if cache_dir:
             load_options["cache_dir"] = str(cache_dir)
@@ -1001,6 +1016,7 @@ def main(argv=None):
     folder = argparse.ArgumentParser(add_help=False)
     folder.add_argument("--model-dir", help="search this directory for models, and download into it (default: search the folders of "
                         "known apps, and download into the Hugging Face cache)")
+    folder.add_argument("--plain-files", action="store_true", help="save downloads in --model-dir as normal files, instead of in the layout of the Hugging Face cache")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("prompt")
     common.add_argument("-m", "--model", help="a name from 'models', a Hugging Face id, a GGUF or .safetensors file, or gguf for the best GGUF file on disk")
@@ -1053,7 +1069,10 @@ def main(argv=None):
     toon.add_argument("--output-folder", default="output")
     args = parser.parse_args(argv)
 
-    model = pixmotion(model_dir=args.model_dir, base_model=getattr(args, "base_model", None), quant=getattr(args, "quant", "auto"))
+    if args.plain_files and not args.model_dir:
+        parser.error("--plain-files needs --model-dir")
+    model = pixmotion(model_dir=args.model_dir, base_model=getattr(args, "base_model", None), quant=getattr(args, "quant", "auto"),
+                      plain_files=args.plain_files)
     if args.command == "versions":
         model.gguf_versions(args.model)
         return
@@ -1101,12 +1120,12 @@ def main(argv=None):
     if args.turbo and not args.model:
         options["model"] = utils.MODEL_TURBO
     if args.command == "text2image":
-        images = model.text2image(args.prompt, args.width, args.height, **options)
+        model.text2image(args.prompt, args.width, args.height, **options)
     else:
         if args.strength is not None:
             options["strength"] = args.strength
-        images = model.text_image2image(args.prompt, args.image, args.resolution, **options)
-    utils.save_images(images, args.output)
+        model.text_image2image(args.prompt, args.image, args.resolution, **options)
+    utils.save_images(model.results, args.output)
 
 
 if __name__ == "__main__":

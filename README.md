@@ -30,7 +30,7 @@ when one is too large or too small for your GPU. It also picks a memory mode tha
 from pixmotion import pixmotion
 
 model = pixmotion(model='flux2-klein-4b')
-fox = model.text2image('A red fox in the snow', seed=42)[0]
+fox = model.text2image('A red fox in the snow', seed=42)
 fox.save('fox.png')
 
 model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
@@ -119,7 +119,7 @@ model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/models')
 # From Hugging Face: org/repo/file. It is downloaded if it isn't in model_dir yet
 model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/models')
 
-model.text2image('A red fox in the snow', seed=42)[0].save('fox.png')
+model.text2image('A red fox in the snow', seed=42).save('fox.png')
 ```
 
 `model.models()` lists the GGUF files that it finds and can use.
@@ -145,6 +145,8 @@ model.find_model()   # shows which file is used
 This is the largest file that fits on your GPU, up to Q8. Models of which the other parts are on disk too come first.
 For videos, use `video_model='gguf'`.
 
+To save downloads as normal files that you can organize yourself, set [`plain_files=True`](#save-downloads-as-normal-files).
+
 See [GGUF files](#gguf-files) for what else is downloaded.
 
 ##### Use a .safetensors file, such as those of ComfyUI
@@ -164,11 +166,13 @@ You don't need to download a model twice. If ComfyUI already has the files of `s
 ##### Create and edit images
 
 ```python
-fox = model.text2image('A red fox in the snow', seed=42)[0]
-night = model.text_image2image('Make it night time', fox)[0]
+fox = model.text2image('A red fox in the snow', seed=42)
+night = model.text_image2image('Make it night time', fox)
 model.show()
 model.save('night.png')
 ```
+
+With `n=4` you get four images, as a list.
 
 `model.save()` saves the last result of any method, images or video. Several images each get their own file.
 
@@ -215,6 +219,7 @@ pixmotion incomplete
 pixmotion clean flux2-klein-4b --model-dir D:/models
 pixmotion text2image "A red fox in the snow" -o fox.png --model flux2-klein-4b --model-dir D:/models
 pixmotion text2image "A red fox in the snow" -o fox.png --model flux-2-klein-4b-Q4_K_M.gguf --model-dir D:/models
+pixmotion text2image "A red fox in the snow" -o fox.png --model unsloth/FLUX.2-klein-4B-GGUF --model-dir D:/models --plain-files
 pixmotion text_image2image "Make it night time" -i fox.png -o night.png
 pixmotion text2video "A red fox runs through the snow" -o fox.mp4
 pixmotion text_image2video "The fox turns its head" -i fox.png -o fox_moves.mp4 --seconds 3
@@ -252,7 +257,7 @@ Set `model_dir` to the directory with your models. It is searched recursively be
 * A complete copy of the chosen model is used as it is. `pixmotion models --model-dir ...` shows which ones are found.
 * If the model is missing, it is downloaded into `model_dir`.
 * If its download was cut off, you get a message and the download is resumed. Finished files are kept, and a file that was
-  cut off halfway starts again. A plain folder (see below) can't be resumed, so then a new copy is downloaded.
+  cut off halfway starts again. A plain folder (see below) can only be resumed with `plain_files=True`. Otherwise a new copy is downloaded.
 
 Without `model_dir`, these folders are searched, and downloads go into the Hugging Face cache:
 
@@ -275,6 +280,29 @@ model.remove_leftovers('flux2-klein-4b')   # removes partial files of old downlo
 Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
 the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`).
 For a folder with another name, pass its path as `model`. Single files are found too, see below.
+
+##### Save downloads as normal files
+
+By default, downloads use the layout of the Hugging Face cache: the data is in `blobs` folders, and the `models--...` folders
+mostly hold links to it. Set `plain_files=True` to save new downloads as normal files instead:
+
+```python
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models', plain_files=True)
+model.text2image('A red fox in the snow', seed=42)
+```
+
+```
+D:/models/
+  flux-2-klein-4b-Q8_0.gguf    the GGUF file, which draws the image
+  FLUX.2-klein-4B/             the other parts that it needs: text encoder, VAE and settings
+```
+
+- You can move the file and the folder to other places in `model_dir`. They are found again, as long as you keep their names.
+- A complete model that is already in the Hugging Face cache is used from there, so keep the `blobs` folder if you have older
+  downloads. A single file is also added to `model_dir` under its own name. On the same drive that takes no extra space.
+- Parts that several models have in common are stored once for each model.
+- Without an internet connection, give the name of the GGUF file as `model`, not the name of its repo.
+- A small hidden `.cache` folder holds download details. You can delete it when no download is running.
 
 ---
 

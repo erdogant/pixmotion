@@ -36,7 +36,7 @@ Example
 -------
 >>> from pixmotion import pixmotion
 >>> model = pixmotion()
->>> model.text2image("A red fox in the snow")[0].save("fox.png")
+>>> model.text2image("A red fox in the snow").save("fox.png")
 >>> model.show()
 
 References

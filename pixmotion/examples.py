@@ -9,7 +9,7 @@ model.find_model()   # shows which file it uses
 genImage = model.text2image('A woman in the snow', seed=42)
 model.show()
 
-night = model.text_image2image('Make it night time with bright eyes', genImage)[0]
+night = model.text_image2image('Make it night time with bright eyes', genImage)
 model.show()
 # night.save('d:/temp/fox_night.png')
 
@@ -72,6 +72,10 @@ model.show()
 model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir=model_dir)
 model.gguf_versions()
 
+# Save downloads as normal files in model_dir, without blobs folders. You can move them to other folders in model_dir.
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir=model_dir, plain_files=True)
+model.text2image('A red fox in the snow', seed=42)
+
 # A file that you already have: its path, or only its name to search for it in model_dir
 model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir=model_dir)
 model.find_model()
@@ -98,7 +102,7 @@ model.show()
 fox.save('d:/temp/fox_snow.png')
 
 # %% Text and image to image
-night = model.text_image2image('Make it night time with bright eyes', fox)[0]
+night = model.text_image2image('Make it night time with bright eyes', fox)
 model.show()
 night.save('d:/temp/fox_night.png')
 
