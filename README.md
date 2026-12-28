@@ -135,6 +135,16 @@ model.gguf_versions()   # size, memory mode, what is on disk, and which one is u
 model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', quant='Q4_K_M', model_dir='D:/models')
 ```
 
+To use the best GGUF file that is already on disk, without giving a name:
+
+```python
+model = pixmotion(model='gguf', model_dir='D:/models')
+model.find_model()   # shows which file is used
+```
+
+This is the largest file that fits on your GPU, up to Q8. Models of which the other parts are on disk too come first.
+For videos, use `video_model='gguf'`.
+
 See [GGUF files](#gguf-files) for what else is downloaded.
 
 ##### Use a .safetensors file, such as those of ComfyUI

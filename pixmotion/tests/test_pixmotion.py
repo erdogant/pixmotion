@@ -365,6 +365,46 @@ class TestGguf(unittest.TestCase):
             with self.assertRaises(ValueError):
                 chosen()
 
+    def test_missing_package(self):
+        path = write_gguf(self.root / 'wan.gguf', WAN)
+        with mock.patch.dict(sys.modules, {'gguf': None}), self.assertRaisesRegex(ImportError, 'pip install gguf'):
+            utils.read_gguf(path)
+
+    def test_short_names(self):
+        def use(name, gpu_gb=17, video=False, **kwargs):
+            with mock.patch.object(utils, 'gpu_gb', return_value=gpu_gb), mock.patch.object(utils, 'size_gb', side_effect=lambda path: gb[path.name]):
+                return Path(pixmotion(model_dir=self.root, **kwargs)._resolve(name, video=video)).name
+
+        with self.assertRaisesRegex(ValueError, 'No GGUF file'):
+            use('gguf')
+        self.assertIsNone(pixmotion(model='gguf', model_dir=self.root).find_model())
+        gb = {'flux-Q4_K_M.gguf': 2.6, 'flux-Q8_0.gguf': 4.3, 'flux-BF16.gguf': 7.8, 'qwen-Q6_K.gguf': 6.3, 'wan-Q4_K_M.gguf': 3.4, 'llm-Q4_K_M.gguf': 5}
+        for name in gb:
+            write_gguf(self.root / 'unet' / name, {'fl': FLUX2, 'qw': QWEN, 'wa': WAN}.get(name[:2], {'x': (1, 1)}))
+        self.assertEqual(use('gguf'), 'qwen-Q6_K.gguf')
+        self.assertEqual(use('GGUF', 9), 'flux-Q8_0.gguf')
+        self.assertEqual(use('gguf', 6), 'flux-Q4_K_M.gguf')
+        self.assertEqual(use('gguf', base_model='flux2-klein-4b'), 'flux-Q8_0.gguf')
+        self.assertEqual(use('gguf', base_model='flux2-klein-4b', quant='Q4_K_M'), 'flux-Q4_K_M.gguf')
+        self.assertEqual(use('gguf', video=True), 'wan-Q4_K_M.gguf')
+        # A model of which the other parts are on disk comes first.
+        with mock.patch.object(utils, 'find_model', side_effect=lambda repo, *args, **kwargs: (repo if 'FLUX' in repo else None, None)):
+            self.assertEqual(use('gguf'), 'flux-Q8_0.gguf')
+        # A name without its extension, and a downloaded repo without its organization.
+        self.assertEqual(use('flux-q4_k_m'), 'flux-Q4_K_M.gguf')
+        (self.root / 'models--unsloth--Flux-GGUF').mkdir()
+        self.assertEqual(pixmotion(model_dir=self.root)._resolve('flux-gguf'), 'unsloth/Flux-GGUF')
+        with self.assertRaisesRegex(ValueError, "(?s)'gguf'.*flux-Q4_K_M.gguf"):
+            use('unknown')
+        model = pixmotion(model='gguf', model_dir=self.root)
+        with mock.patch.object(utils, 'gpu_gb', return_value=17):
+            self.assertIn(model.find_model().name, gb)
+        # The methods use the file that was chosen.
+        model.load = mock.Mock(return_value=FakePipe())
+        with mock.patch.object(utils, 'gpu_gb', return_value=17):
+            model.text2image('fox', width=64, height=64)
+        self.assertTrue(model.load.call_args.args[0].endswith('.gguf'))
+
     def test_version_names(self):
         names = {'flux-2-klein-4b-Q4_K_M.gguf': 'Q4_K_M', 'x-q8_0.gguf': 'Q8_0', 'x-UD-Q4_K_XL.gguf': 'UD-Q4_K_XL', 'x-BF16.gguf': 'BF16',
                  'Qwen-Image-2.1.gguf': None, 'README.md': None}
