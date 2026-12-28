@@ -72,8 +72,8 @@ model.show()
 model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir=model_dir)
 model.gguf_versions()
 
-# Save the GGUF file as a normal file in a folder you choose. You can move it to another folder in file_dir or model_dir.
-model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir=model_dir, file_dir='D:/pixmotion/gguf')
+# Save downloads as normal files in model_dir, without blobs folders. You can move them to other folders in model_dir.
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir=model_dir, plain_files=True)
 model.text2image('A red fox in the snow', seed=42)
 
 # A file that you already have: its path, or only its name to search for it in model_dir

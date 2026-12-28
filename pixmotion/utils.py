@@ -256,9 +256,13 @@ def _is_complete(folder, components, variant=None):
     return all(_part_complete(folder / name, class_name, (variant,)) for name, class_name in components.items())
 
 
+def _has_weights(class_name):
+    return not any(kind in class_name for kind in ("Scheduler", "Tokenizer", "Processor", "FeatureExtractor"))
+
+
 def _part_complete(part, class_name, variants):
     """True if this part has a complete set of files for one of the variants."""
-    if any(kind in class_name for kind in ("Scheduler", "Tokenizer", "Processor", "FeatureExtractor")):
+    if not _has_weights(class_name):
         return part.is_dir() and any(part.iterdir())
     return (part / "config.json").is_file() and any(_weights_complete(part, variant) for variant in variants)
 
@@ -379,6 +383,97 @@ def download_dir(repo, model_dir, folders):
     return None if model_dir is None else Path(model_dir)
 
 
+def choose_files(names, parts, variant=None, without=()):
+    """Choose the files of a model in diffusers format to download, because a repo often has its weights in several formats.
+
+    Parameters
+    ----------
+    names : list
+        All files in the repo.
+    parts : dict
+        The parts of the model, as {name: class name}.
+    variant : str
+        Preferred weights, such as 'fp16'. The standard weights are used if a part doesn't have it.
+    without : tuple
+        Parts of which only the settings are needed.
+
+    Returns
+    -------
+    tuple
+        (settings files, weights files, variant), or None if a part has no weights that are recognized.
+
+    """
+    others = (".safetensors", ".bin", ".pt", ".ckpt", ".msgpack", ".h5", ".onnx", ".onnx_data", ".pb", ".xml", ".index.json")
+    settings = [f"{part}/config.json" for part in without if f"{part}/config.json" in names]
+    needed = {part: [name for name in names if name.startswith(f"{part}/")] for part in parts if part not in without}
+    for files in needed.values():
+        settings += [name for name in files if not name.endswith(others) and not re.search(r"\.index\.[^/]+\.json$", name)]
+    for option in dict.fromkeys((variant, None)):
+        weights = {part: _weights_of(part, files, option) for part, files in needed.items()}
+        if all(weights[part] or not _has_weights(parts[part]) for part in needed):
+            return settings, [name for files in weights.values() for name in files], option
+    return None
+
+
+def _weights_of(part, names, variant):
+    """The files with the weights of one part, in the same order of preference as _weights_complete."""
+    middle = f".{variant}" if variant else ""
+    for stem in ("diffusion_pytorch_model", "model", "pytorch_model"):
+        for ext in ("safetensors", "bin"):
+            index = f"{part}/{stem}.{ext}.index{middle}.json"
+            if index in names:  # the weights are split over several files
+                pattern = re.compile(re.escape(f"{part}/{stem}{middle}") + r"-\d+-of-\d+\." + ext)
+                files = [name for name in names if pattern.fullmatch(name)]
+                if files:
+                    return [index, *files]
+            if f"{part}/{stem}{middle}.{ext}" in names:
+                return [f"{part}/{stem}{middle}.{ext}"]
+    return []
+
+
+def download_model(repo, model_dir, folders, variant=None, without=(), parts=None):
+    """Download a model as normal files, into a folder with its name in model_dir.
+
+    An unfinished folder with that name is completed, also if it was moved. Files that are in the Hugging Face cache are
+    copied from there.
+
+    Parameters
+    ----------
+    repo, folders, variant, without :
+        See find_model.
+    model_dir : str
+        Directory for the folder of the model.
+    parts : dict
+        Download only these parts, as {name: class name}. None reads all parts from model_index.json.
+
+    Returns
+    -------
+    tuple
+        (folder, variant), or None if the files of this model are not recognized.
+
+    """
+    from huggingface_hub import HfApi, hf_hub_download
+
+    copies = [path for path in _folders_of(repo, folders) if (path / "model_index.json").is_file()]
+    folder = copies[0] if copies else Path(model_dir) / repo.split("/")[-1]
+    cache = {"cache_dir": download_dir(repo, model_dir, folders)}
+    names = [file.rfilename for file in HfApi().model_info(repo).siblings]
+    if parts is None:
+        if "model_index.json" not in names:
+            return None
+        hf_hub_download(repo, "model_index.json", local_dir=folder, **cache)
+        parts = _components(folder) or {}
+    chosen = choose_files(names, parts, variant, without)
+    if chosen is None:
+        logger.warning(f"The files of {repo} are not recognized, so it is downloaded in the layout of the Hugging Face cache.")
+        return None
+    settings, weights, variant = chosen
+    logger.info(f"{'Resuming the download of' if copies else 'Downloading'} {'the other parts of ' if without else ''}{repo} to {folder}")
+    for name in settings + weights:  # the weights last, because the folder counts as incomplete without them
+        hf_hub_download(repo, name, local_dir=folder, **cache)
+    return folder, variant
+
+
 def find_incomplete(folders):
     """Find incomplete models, and leftovers of downloads that were cut off. Nothing is deleted.
 
@@ -433,7 +528,8 @@ def find_incomplete(folders):
 
 def _only_settings(folder, missing, repo):
     """True if just the weights of the missing parts are missing, because a GGUF or .safetensors file is used instead."""
-    replaceable = {"transformer", *SAME_WEIGHTS.get(repo, ())}
+    shared = [parts for name, parts in SAME_WEIGHTS.items() if repo.lower() in (name.lower(), name.split("/")[-1].lower())]
+    replaceable = {"transformer"}.union(*shared)
     return bool(missing) and replaceable.issuperset(missing) and all(
         [path.name for path in (folder / part).glob("*")] == ["config.json"] for part in missing)
 
@@ -510,10 +606,10 @@ def find_file(model, folders):
     return None
 
 
-def download_file(model, model_dir, file_dir=None):
+def download_file(model, model_dir, plain_files=False):
     """Download org/repo/name.gguf or .safetensors from Hugging Face. The link to the file on the website works too.
 
-    With file_dir it is saved there as a normal file, and otherwise in the Hugging Face cache in model_dir.
+    With plain_files it is saved in model_dir under its own name, and otherwise in the layout of the Hugging Face cache.
     """
     from huggingface_hub import hf_hub_download
 
@@ -521,28 +617,28 @@ def download_file(model, model_dir, file_dir=None):
     if match is None:
         raise ValueError(f"{model} was not found. Give the path of the file, or download it with its Hugging Face id and "
                          "file name, such as 'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf'.")
-    logger.info(f"{match[2]} was not found. Downloading it to {file_dir or model_dir or 'the Hugging Face cache'}")
-    if file_dir is None:
+    logger.info(f"{match[2]} was not found. Downloading it to {model_dir or 'the Hugging Face cache'}")
+    if not plain_files:
         return Path(hf_hub_download(match[1], match[2], cache_dir=model_dir))
-    path = Path(hf_hub_download(match[1], match[2], local_dir=file_dir))
-    target = Path(file_dir) / path.name
+    path = Path(hf_hub_download(match[1], match[2], local_dir=model_dir))
+    target = Path(model_dir) / path.name
     if "/" in match[2]:  # leave out the folders of the repo
         os.replace(path, target)
         for folder in list(Path(match[2]).parents)[:-1]:
             try:
-                (Path(file_dir) / folder).rmdir()
+                (Path(model_dir) / folder).rmdir()
             except OSError:  # not empty
                 break
     return target
 
 
-def save_file(path, file_dir):
-    """Put a file of the Hugging Face cache in file_dir as a normal file, without downloading it again.
+def save_file(path, model_dir):
+    """Put a file of the Hugging Face cache in model_dir as a normal file, without downloading it again.
 
     On the same drive this takes no extra space, because both names share the same data (a hard link). Removing one of
     them keeps the other. On another drive it is copied. Returns the new path, or the old one if that fails.
     """
-    source, target = Path(path).resolve(), Path(file_dir) / Path(path).name
+    source, target = Path(path).resolve(), Path(model_dir) / Path(path).name
     if target.is_file() and target.stat().st_size == source.stat().st_size:
         return target
     part = target.with_name(target.name + ".part")
@@ -552,7 +648,7 @@ def save_file(path, file_dir):
         try:
             os.link(source, part)
         except OSError:  # another drive, or one without hard links
-            logger.info(f"Copying {target.name} from the Hugging Face cache to {file_dir}")
+            logger.info(f"Copying {target.name} from the Hugging Face cache to {model_dir}")
             shutil.copyfile(source, part)
         os.replace(part, target)
     except OSError as error:
@@ -1149,7 +1245,7 @@ class BlockedImage(Exception):
     """Raised when the content filter flags an image."""
 
 
-def load_filter(model_dir=None):
+def load_filter(model_dir=None, plain_files=False):
     """Load the content filter, from model_dir or the known folders if it is there."""
     from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionSafetyChecker
     from transformers import CLIPImageProcessor
@@ -1159,6 +1255,8 @@ def load_filter(model_dir=None):
     found, _ = find_model(FILTER_ID, folders, components=FILTER_PARTS)
     if found:
         source = str(found)
+    elif plain_files and (plain := download_model(FILTER_ID, model_dir, folders, parts=FILTER_PARTS)):
+        source = str(plain[0])
     elif cache_dir := download_dir(FILTER_ID, model_dir, folders):
         options["cache_dir"] = str(cache_dir)
     processor = CLIPImageProcessor.from_pretrained(source, subfolder="feature_extractor", **options)
