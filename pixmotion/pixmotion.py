@@ -18,7 +18,7 @@ import datazets as dz
 import requests
 from PIL import Image
 
-from pixmotion import utils
+from pixmotion import cleanup, utils
 
 import logging
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 class pixmotion():
     """Create and edit images, and make short videos, with a model you can switch."""
 
-    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None, base_model=None, quant='auto', plain_files=False):
+    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None, base_model=None, quant='auto', plain_files=None):
         """Initialize pixmotion with user-defined parameters.
 
         The weights are loaded on the first call and stay loaded for later calls. Using another model replaces it.
@@ -61,12 +61,13 @@ class pixmotion():
             Only for model='gguf' and a repo with GGUF files, such as model='unsloth/FLUX.2-klein-4B-GGUF': the version to use, such as
             'Q4_K_M'. A higher number has a better quality and needs more memory. 'auto' uses the best one on disk that
             fits on the GPU, or else downloads the best one that fits. See gguf_versions().
-        plain_files : bool, default=False
-            How to save new downloads in model_dir, which must be set:
+        plain_files : bool, default=None
+            How to save new downloads. None uses normal files if model_dir is set.
+            - True: as normal files, which needs a model_dir. A GGUF or .safetensors file is saved in model_dir under its own
+              name. Other models, and the parts that a GGUF file needs, such as the text encoder, go into a folder with the
+              name of their model, such as 'Qwen-Image-2.1-Turbo'. You can move the file and the folder to other places in
+              model_dir, but keep their names.
             - False: in the layout of the Hugging Face cache, with the data in 'blobs' folders. Models can share files.
-            - True: as normal files. A GGUF or .safetensors file is saved in model_dir under its own name. The other parts,
-              such as the text encoder, go into a folder with the name of their model, such as 'Qwen-Image-2.1-Turbo'. You
-              can move the file and the folder to other places in model_dir, but keep their names.
 
         Returns
         -------
@@ -87,8 +88,6 @@ class pixmotion():
         >>> model = pixmotion(model='D:/ComfyUI/models/checkpoints/my_sdxl.safetensors')
         >>> # Choose the best GGUF file for this GPU
         >>> model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models')
-        >>> # Save downloads as normal files, which you can organize yourself
-        >>> model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models', plain_files=True)
         >>> # The best GGUF file that is already on disk
         >>> model = pixmotion(model='gguf', model_dir='D:/models')
 
@@ -105,7 +104,7 @@ class pixmotion():
         self.video_model = video_model
         self.memory = memory
         self.model_dir = None if model_dir is None else Path(model_dir).expanduser()
-        self.plain_files = plain_files
+        self.plain_files = model_dir is not None if plain_files is None else plain_files
         self.base_model = base_model
         self.quant = quant
         self.results = None
@@ -621,6 +620,51 @@ class pixmotion():
         logger.info(f"Removed {len(removed)} leftover file(s) of {name} ({gb:.2f} GB)." if removed else f"No leftover files of {name} were removed.")
         return removed
 
+    def organize(self, apply=False):
+        """Turn the models in model_dir that are in the layout of the Hugging Face cache into normal files.
+
+        Nothing is downloaded again. Afterwards every model is stored once, under its own name, and the models--... and
+        blobs folders that it needed are removed. A model that can't be converted stays as it is, with all its data.
+
+        Parameters
+        ----------
+        apply : bool
+            False only shows what would be done, and changes nothing. True does it. Close other programs that use the
+            models first, and don't use this while a download is running.
+
+        Returns
+        -------
+        list of dict with the name, folder, action, target and reason of each model.
+
+        Examples
+        --------
+        >>> model = pixmotion(model_dir='D:/models')
+        >>> model.organize()
+        >>> model.organize(apply=True)
+
+        """
+        from huggingface_hub import constants
+
+        if self.model_dir is None:
+            raise ValueError("organize() needs a model_dir, such as pixmotion(model_dir='D:/models').organize()")
+        plan = cleanup.make_plan(self.model_dir)
+        if Path(constants.HF_HUB_CACHE).resolve() in [cache.resolve() for cache in plan["caches"]]:
+            raise ValueError(f"{constants.HF_HUB_CACHE} is the default Hugging Face cache, which other programs use too, so it is not changed.")
+        found = [{key: item[key] for key in ("name", "folder", "action", "target", "reason")} for item in plan["models"]]
+        if not plan["caches"]:
+            print(f"All models in {self.model_dir} are normal files already.")
+            return found
+        cleanup.show_plan(plan, self.model_dir)
+        if not apply:
+            print(f"This frees {plan['gb']:.2f} GB. Nothing is changed yet. To do it, use organize(apply=True)")
+            return found
+        self.unload()  # Windows can't remove files that are in use
+        self._single, self._names, self._filter = {}, {}, None
+        done = cleanup.apply_plan(plan)
+        failed = sum(item["action"] != "keep" for item in plan["models"]) - len(done)
+        print(f"Done, except for {failed} model(s). See the messages above." if failed else f"Done. This freed {plan['gb']:.2f} GB.")
+        return found
+
     def incomplete_models(self, model_dir=None):
         """Show incomplete models and leftover download files that you can delete to free space.
 
@@ -654,6 +698,7 @@ class pixmotion():
         if any("leftover" in item["reason"] for item in found):
             print("For a complete model, remove_leftovers('name of the model') removes its leftover files for you.")
         if any(item["path"].name.startswith("models--") for item in found):
+            print("To turn the models--... folders in model_dir into normal files, use organize().")
             print("For a models--... folder, 'hf cache rm' also frees weights that are stored in the shared blobs folder next "
                   "to it. Never delete that blobs folder itself, because other models use it.")
         return found
@@ -879,13 +924,10 @@ class pixmotion():
             return utils.preset(model)
         key = (str(model), self.base_model, self.quant)
         if key not in self._single:
-            by_name = is_repo or not Path(model).expanduser().is_file()  # a path is used where it is
             if is_repo:
                 _, chosen, _ = self._choose_gguf(model, memory)
                 model = chosen["path"] or f"{model}/{chosen['name']}"
             path = utils.find_file(model, self._folders()) or utils.download_file(model, self.model_dir, self.plain_files)
-            if self.plain_files and by_name and utils.in_hf_cache(path):
-                path = utils.save_file(path, self.model_dir)
             gguf = utils.is_gguf(path)
             if (utils.read_gguf if gguf else utils.read_safetensors)(path) is None:
                 raise ValueError(f"{path} is cut off or damaged. Download it again.")
@@ -955,6 +997,8 @@ class pixmotion():
         found, variant = utils.find_model(repo, folders, load_options.get("variant"), without=without)
         if found:
             logger.info(f"Using {repo} from {found}")
+            if self.plain_files and utils.in_hf_cache(found):
+                logger.info("To turn older downloads like this one into normal files, use organize()")
             load_options.pop("variant", None)
             if variant:
                 load_options["variant"] = variant
@@ -1064,7 +1108,8 @@ def main(argv=None):
     folder = argparse.ArgumentParser(add_help=False)
     folder.add_argument("--model-dir", help="search this directory for models, and download into it (default: search the folders of "
                         "known apps, and download into the Hugging Face cache)")
-    folder.add_argument("--plain-files", action="store_true", help="save downloads in --model-dir as normal files, instead of in the layout of the Hugging Face cache")
+    folder.add_argument("--plain-files", action=argparse.BooleanOptionalAction, help="save downloads as normal files, instead of in the layout of the "
+                        "Hugging Face cache (default: normal files with --model-dir)")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("prompt")
     common.add_argument("-m", "--model", help="a name from 'models', a Hugging Face id, a GGUF or .safetensors file, or gguf for the best GGUF file on disk")
@@ -1090,6 +1135,8 @@ def main(argv=None):
     versions = commands.add_parser("versions", parents=[folder], help="show the versions of a repo with GGUF files, and which one fits best")
     versions.add_argument("model", help="a Hugging Face id, such as unsloth/FLUX.2-klein-4B-GGUF")
     commands.add_parser("incomplete", parents=[folder], help="show incomplete models and leftovers that you can delete")
+    organize = commands.add_parser("organize", parents=[folder], help="turn older downloads in --model-dir into normal files, without downloading them again")
+    organize.add_argument("--apply", action="store_true", help="do it, instead of only showing what would be done")
     clean = commands.add_parser("clean", parents=[folder], help="remove the leftover download files of a complete model")
     clean.add_argument("model", help="a name from 'models', or a Hugging Face id")
     t2i = commands.add_parser("text2image", parents=[folder, common, for_images], help="text to image")
@@ -1132,6 +1179,11 @@ def main(argv=None):
         if path is None:
             raise SystemExit(f"{args.model} has no complete copy on disk.")
         print(path)
+        return
+    if args.command == "organize":
+        if not args.model_dir:
+            parser.error("organize needs --model-dir")
+        model.organize(args.apply)
         return
     if args.command == "clean":
         model.remove_leftovers(args.model)

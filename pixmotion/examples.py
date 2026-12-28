@@ -74,10 +74,6 @@ model.show()
 model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir=model_dir)
 model.gguf_versions()
 
-# Save downloads as normal files in model_dir, without blobs folders. You can move them to other folders in model_dir.
-model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir=model_dir, plain_files=True)
-model.text2image('A red fox in the snow', seed=42)
-
 # A file that you already have: its path, or only its name to search for it in model_dir
 model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir=model_dir)
 model.find_model()
@@ -90,11 +86,10 @@ model = pixmotion(model='sd_xl_base_1.0.safetensors', model_dir=None)
 model.text2image('A red fox in the snow', seed=42)
 model.show()
 
-# %% Only download, without loading the model (this also works without a GPU)
-from huggingface_hub import snapshot_download
-model_dir = r'D:/pixmotion'
-snapshot_download('Qwen/Qwen-Image-2.1', cache_dir=model_dir)
-snapshot_download('AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF', cache_dir=model_dir)
+# %% Older downloads in model_dir: turn the models--... and blobs folders into normal files, without downloading them again
+model = pixmotion(model_dir=model_dir)
+model.organize()             # shows what it would do, and changes nothing
+model.organize(apply=True)   # does it
 
 # %% Text to image
 from pixmotion import pixmotion

@@ -22,7 +22,8 @@ Added
 * GGUF files of FLUX.2, Qwen-Image-2.1 and Wan can be used as ``model``
 * ``model='gguf'``: use the best GGUF file on disk. A file name also works without its extension
 * ``quant='auto'`` and ``gguf_versions``: choose the best version in a repo with GGUF files for the GPU
-* ``plain_files``: save downloads as normal files in ``model_dir``, instead of in the layout of the Hugging Face cache
+* Downloads into ``model_dir`` are saved as normal files. ``plain_files=False`` uses the layout of the Hugging Face cache
+* ``organize``: turn older downloads in ``model_dir`` into normal files, without downloading them again
 * ``.safetensors`` files of Stable Diffusion XL, FLUX.2, Qwen-Image-2.1 and Wan can be used as ``model``
 * Files that ComfyUI already has are used instead of downloading the same weights again
 * ``save``: save the last images or the last video
