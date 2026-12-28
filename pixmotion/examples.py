@@ -1,5 +1,31 @@
 model_dir = r'D:/pixmotion'
-model_dir = r'D:/REPOS\imageMaker\models'
+# model_dir = r'D:/Comfy-Desktop\ComfyUI-Shared\models'
+
+# %%
+from pixmotion import pixmotion
+
+model = pixmotion(model='gguf', model_dir=model_dir)
+model.find_model()   # shows which file it uses
+genImage = model.text2image('A woman in the snow', seed=42)
+model.show()
+
+night = model.text_image2image('Make it night time with bright eyes', genImage)[0]
+model.show()
+# night.save('d:/temp/fox_night.png')
+
+
+# %% Show every version, its size, and which one is used, then download and use
+from pixmotion import pixmotion
+model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-GGUF', model_dir=model_dir)
+model.gguf_versions()
+
+# Load or download the model
+model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-GGUF', quant='Q8_0', model_dir='D:/pixmotion')
+model.load()
+
+model.text2image('A red fox in the snow', seed=42)
+model.show()
+model.save('fox.png')
 
 # %%
 from pixmotion import pixmotion
@@ -21,16 +47,14 @@ model.remove_leftovers()
 
 # Download what is missing into model_dir, and load the model. After an interruption, run it again to resume.
 model = pixmotion(model='Qwen/Qwen-Image-2.1-Turbo', model_dir=model_dir)
-model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF', model_dir=model_dir)
 model.find_model()
 model.load()
 model.remove_leftovers()
 
 # %%
-
 from pixmotion import pixmotion
 
-model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/pixmotion')
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/pixmotion')
 model.models()   # now also lists the GGUF files it can use
 model.text2image('A red fox in the snow', seed=42)
 model.save('fox.png')
@@ -69,12 +93,12 @@ snapshot_download('AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF', cache_dir=m
 # %% Text to image
 from pixmotion import pixmotion
 model = pixmotion(model='flux2-klein-4b', video_model='wan2.2-5b', model_dir=model_dir)
-fox = model.text2image('A fox in the snow', seed=42)[0]
+fox = model.text2image('A fox in the snow', seed=42)
 model.show()
 fox.save('d:/temp/fox_snow.png')
 
 # %% Text and image to image
-night = model.text_image2image('Make it night time with bright eyes of the fox', fox)[0]
+night = model.text_image2image('Make it night time with bright eyes', fox)[0]
 model.show()
 night.save('d:/temp/fox_night.png')
 
