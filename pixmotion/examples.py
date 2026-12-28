@@ -26,6 +26,18 @@ model.load()
 # %% Download any other model in diffusers format with its Hugging Face id (this one is 33 GB)
 # model.load('Tongyi-MAI/Z-Image-Turbo')
 
+# %% Use a GGUF file: a compressed model that needs less memory. All methods work as usual.
+# This one is 2.6 GB, plus 8 GB for the text encoder and the other parts if they are not on disk yet.
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', model_dir=model_dir)
+model.text2image('A red fox in the snow', seed=42)
+model.show()
+
+# A file that you already have: its path, or only its name to search for it in model_dir
+model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir=model_dir)
+model.find_model()
+# Shows the GGUF files that can be used
+model.models()
+
 # %% Only download, without loading the model (this also works without a GPU)
 from huggingface_hub import snapshot_download
 snapshot_download('Qwen/Qwen-Image-2.1', cache_dir=model_dir)
