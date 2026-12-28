@@ -327,7 +327,7 @@ class TestGguf(unittest.TestCase):
     def test_choose_version(self):
         gb = {'BF16': 7.75, 'Q2_K': 1.8, 'Q4_K_M': 2.6, 'Q6_K': 3.4, 'Q8_0': 4.3}
         names = {f'flux-2-klein-4b-{version}.gguf': round(size * 1e9) for version, size in gb.items()}
-        info = SimpleNamespace(siblings=[SimpleNamespace(rfilename=name, size=size) for name, size in {**names, 'README.md': 1}.items()])
+        info = SimpleNamespace(siblings=[SimpleNamespace(rfilename=name, size=size) for name, size in {**names, 'mmproj-BF16.gguf': 1, 'README.md': 1}.items()])
         repo = 'org/FLUX.2-klein-4B-GGUF'
         online = mock.patch('huggingface_hub.HfApi.model_info', return_value=info)
         remote = mock.patch.object(utils, '_remote_gguf_base', return_value='flux2-klein-4b')

@@ -690,8 +690,8 @@ class pixmotion():
         """Choose a file from a repo with GGUF files. Returns all versions, the chosen one, and the base model."""
         versions, base = utils.gguf_versions(repo, self._folders(model_dir), self.base_model)
         if base is None:
-            raise ValueError(f"{repo} is not a FLUX.2, Qwen-Image-2.1 or Wan model that pixmotion recognizes. If it is an image or "
-                             "video model, set base_model to the Hugging Face id of the model it was made from.")
+            raise ValueError(f"{repo} is not a FLUX.2, Qwen-Image-2.1 or Wan model that pixmotion recognizes. It may hold a language "
+                             "model or only a text encoder, which can't make images. If it is an image or video model, set base_model to the Hugging Face id of the model it was made from.")
         gpu = utils.gpu_gb()
         best = utils.choose_gguf(versions, base, gpu or 0, memory or self.memory)
         if self.quant.lower() != 'auto':

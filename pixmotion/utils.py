@@ -607,7 +607,7 @@ def gguf_versions(repo, folders, base=None):
     versions = {}
     for name, size in sorted(files.items(), key=lambda item: item[1] or 0):
         version = gguf_version(name)
-        if version is None:
+        if version is None or name.split("/")[-1].lower().startswith("mmproj"):  # that is a part of a language model
             continue
         if version in versions:
             raise ValueError(f"{repo} has more than one {version} file: {versions[version]['name']} and {name}. "
