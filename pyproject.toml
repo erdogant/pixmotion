@@ -28,6 +28,7 @@ dependencies = [
     'transformers>=5.27',
     'accelerate>=1.16',
     'bitsandbytes>=0.51',
+    'gguf>=0.19',
     'pillow',
     'numpy',
     'imageio',

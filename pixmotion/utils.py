@@ -12,8 +12,10 @@ diffusers, are imported where they are used, so that importing pixmotion stays f
 """
 import inspect
 import json
+import math
 import os
 import re
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,6 +36,7 @@ WAN_NEGATIVE = (
 
 # Add your own models here. All sizes are in GB.
 #   total, largest: the weights once loaded, all parts together and the largest single part
+#   transformer:    the part that a GGUF file replaces. Leave it out if GGUF files don't work for this model
 #   download:       if it differs from total
 #   working:        estimated GPU memory on top of the weights, if it differs from WORKING_GB
 #   options, load:  extra arguments for the pipeline call and for from_pretrained
@@ -53,38 +56,38 @@ MODELS = {
     },
     "flux2-klein-4b": {
         "repo": "black-forest-labs/FLUX.2-klein-4B",
-        "total": 16.0, "largest": 8.0, "steps": 4, "options": {"guidance_scale": 1.0},
+        "total": 16.0, "largest": 8.0, "transformer": 7.8, "steps": 4, "options": {"guidance_scale": 1.0},
         "note": "small and fast, commercial use allowed",
     },
     "qwen-2.1-turbo": {
         "repo": "Qwen/Qwen-Image-2.1-Turbo",
-        "total": 32.4, "largest": 17.5, "steps": 8,
+        "total": 32.4, "largest": 17.5, "transformer": 14.2, "steps": 8,
         "note": "fast version of qwen-2.1, non-commercial",
     },
     "qwen-2.1": {
         "repo": "Qwen/Qwen-Image-2.1",
-        "total": 33.1, "largest": 17.5, "steps": 40,
+        "total": 33.1, "largest": 17.5, "transformer": 14.2, "steps": 40,
         "note": "the default, non-commercial",
     },
     "flux2-klein-9b": {
         "repo": "black-forest-labs/FLUX.2-klein-9B",
-        "total": 34.8, "largest": 18.2, "steps": 4, "options": {"guidance_scale": 1.0},
+        "total": 34.8, "largest": 18.2, "transformer": 18.2, "steps": 4, "options": {"guidance_scale": 1.0},
         "note": "fast, non-commercial, needs a Hugging Face login",
     },
     "flux2-dev": {
         "repo": "black-forest-labs/FLUX.2-dev",
-        "total": 112.7, "largest": 64.4, "steps": 50, "options": {"guidance_scale": 4.0},
+        "total": 112.7, "largest": 64.4, "transformer": 64.4, "steps": 50, "options": {"guidance_scale": 4.0},
         "note": "very large, non-commercial, needs a Hugging Face login",
     },
     "wan2.1-1.3b": {
         "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers", "video": True,
-        "total": 14.8, "largest": 11.4, "download": 28.9, "working": 5, "steps": 50,
+        "total": 14.8, "largest": 11.4, "transformer": 2.8, "download": 28.9, "working": 5, "steps": 50,
         "size": (832, 480), "fps": 16, "options": {"guidance_scale": 6.0, "negative_prompt": WAN_NEGATIVE},
         "note": "small, 480p, text2video only, commercial use allowed",
     },
     "wan2.2-5b": {
         "repo": "Wan-AI/Wan2.2-TI2V-5B-Diffusers", "video": True,
-        "total": 24.2, "largest": 11.4, "download": 34.2, "working": 8, "steps": 50,
+        "total": 24.2, "largest": 11.4, "transformer": 10.0, "download": 34.2, "working": 8, "steps": 50,
         "size": (1280, 704), "fps": 24, "options": {"guidance_scale": 5.0, "negative_prompt": WAN_NEGATIVE},
         "note": "the default for video, 720p, commercial use allowed",
     },
@@ -275,7 +278,7 @@ def list_folders(model_dir):
     return folders
 
 
-def find_model(repo, folders, variant=None, components=None):
+def find_model(repo, folders, variant=None, components=None, without=()):
     """Find a complete copy of a Hugging Face model on disk.
 
     Parameters
@@ -290,6 +293,8 @@ def find_model(repo, folders, variant=None, components=None):
         Preferred weights, such as 'fp16'. The standard weights are used if only those are there.
     components : dict
         The parts to look for, as {name: class name}. None reads them from model_index.json.
+    without : tuple
+        Names of parts that may be missing, such as the transformer when a GGUF file replaces it.
 
     Returns
     -------
@@ -303,6 +308,7 @@ def find_model(repo, folders, variant=None, components=None):
             parts = components or _components(candidate)
             if not parts:
                 continue
+            parts = {name: class_name for name, class_name in parts.items() if name not in without}
             for option in dict.fromkeys((variant, None)):
                 if _is_complete(candidate, parts, option):
                     return candidate, option
@@ -325,7 +331,7 @@ def leftover_files(folder):
 
 def model_root(path):
     """The whole folder of a model that find_model found: for the Hugging Face cache, the one with all versions."""
-    return path.parents[1] if path.parent.name == "snapshots" else path
+    return next((folder for folder in path.parents if folder.name.startswith("models--")), path)
 
 
 def _snapshots(folder):
@@ -397,6 +403,8 @@ def find_incomplete(folders):
         checked = [_missing_parts(version, parts) for version in versions if (parts := _components(version))]
         if name.lower() == FILTER_ID and any(not _missing_parts(version, FILTER_PARTS) for version in versions):
             checked = []  # cartoonize only downloads these parts
+        if not leftovers and any(_only_for_gguf(version, parts) for version, parts in zip(versions, checked)):
+            checked = []
         if checked and all(checked):
             reason = "missing: " + ", ".join(checked[0])
         if reason:
@@ -405,6 +413,11 @@ def find_incomplete(folders):
             for path in leftovers:
                 add(name, path, "leftover of a download that was cut off")
     return found
+
+
+def _only_for_gguf(folder, missing):
+    """True if just the weights of the transformer are missing, because a GGUF file is used instead."""
+    return missing == ["transformer"] and [path.name for path in (folder / "transformer").glob("*")] == ["config.json"]
 
 
 def size_gb(path):
@@ -419,6 +432,150 @@ def size_gb(path):
     return total / 1e9
 
 
+# %% GGUF files
+# A GGUF file holds a compressed transformer, the part that draws the image. The other parts, such as the text encoder,
+# come from the model it was made from: the base model.
+GGUF_NUMBERS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+GGUF_STRING, GGUF_ARRAY = 8, 9
+
+
+def is_gguf(model):
+    return str(model).lower().endswith(".gguf")
+
+
+def list_gguf(folders):
+    """All .gguf files in the folders from search_folders, including those in the Hugging Face cache."""
+    found = {}
+    for folder in folders:
+        try:
+            for path in folder.glob("snapshots/**/*" if folder.name.startswith("models--") else "*"):
+                if is_gguf(path) and path.is_file():
+                    found.setdefault(path.resolve(), path)
+        except OSError:  # such as a folder without permission
+            continue
+    return sorted(found.values())
+
+
+def read_gguf(path):
+    """Read the start of a GGUF file, without the weights.
+
+    Returns
+    -------
+    dict
+        The shape of each tensor as {name: shape}, or None if the file can't be read or is cut off.
+
+    """
+    import gguf
+
+    def read(kind):
+        return struct.unpack(f"<{kind}", file.read(struct.calcsize(f"<{kind}")))[0]
+
+    def read_string():
+        return file.read(read("Q")).decode("utf-8", "replace")
+
+    def read_value(kind):
+        if kind == GGUF_STRING:
+            return read_string()
+        if kind != GGUF_ARRAY:
+            return read(GGUF_NUMBERS[kind])
+        kind, length = read("I"), read("Q")
+        if kind in GGUF_NUMBERS:
+            file.seek(length * struct.calcsize(f"<{GGUF_NUMBERS[kind]}"), os.SEEK_CUR)
+        else:
+            for _ in range(length):
+                read_value(kind)
+
+    try:
+        with open(path, "rb") as file:
+            if file.read(4) != b"GGUF" or read("I") not in (2, 3):
+                return None
+            tensors, settings = read("Q"), read("Q")
+            alignment = 32
+            for _ in range(settings):
+                name, value = read_string(), read_value(read("I"))
+                if name == "general.alignment":
+                    alignment = value
+            shapes, end = {}, 0
+            for _ in range(tensors):
+                name = read_string()
+                shape = tuple(read("Q") for _ in range(read("I")))[::-1]
+                block, size = gguf.GGML_QUANT_SIZES[read("I")]
+                shapes[name] = shape
+                end = max(end, read("Q") + math.prod(shape) // block * size)
+            start = -(-file.tell() // alignment) * alignment
+        return shapes if Path(path).stat().st_size >= start + end else None
+    except (OSError, ValueError, KeyError, struct.error, MemoryError, OverflowError):
+        return None
+
+
+def gguf_base(path):
+    """Recognize the base model of a GGUF file from its tensors and its name.
+
+    Returns
+    -------
+    str
+        A name from MODELS or a Hugging Face id, or None if it isn't a complete file of a known image or video model.
+
+    """
+    shapes = {name.removeprefix("model.diffusion_model."): shape for name, shape in (read_gguf(path) or {}).items()}
+    name = Path(path).name.lower()
+    size = shapes.get("img_in.weight")
+    if "double_stream_modulation_img.lin.weight" in shapes and size:
+        base = {3072: "flux2-klein-4b", 4096: "flux2-klein-9b", 6144: "flux2-dev"}.get(size[0])
+        if base in ("flux2-klein-4b", "flux2-klein-9b") and "base" in name:  # the version that needs more steps
+            return f"black-forest-labs/FLUX.2-klein-base-{base[-2:].upper()}"
+        return base
+    if "modulation.1.weight" in shapes and size == (4096, 64):
+        return MODEL_TURBO if "turbo" in name else "qwen-2.1"
+    if not any(tensor.startswith(("vace_blocks.", "img_emb.")) for tensor in shapes):  # other models of the Wan family
+        return {(1536, 16): "wan2.1-1.3b", (3072, 48): "wan2.2-5b"}.get(shapes.get("patch_embedding.weight", ())[:2])
+    return None
+
+
+def find_gguf(model, folders):
+    """Find a GGUF file: a path, a file name in one of the folders, or org/repo/name.gguf. Returns None if it isn't there."""
+    path = Path(model).expanduser()
+    if path.is_file():
+        return path
+    name = re.split(r"[/\\]", str(model))[-1].lower()
+    for path in list_gguf(folders):
+        if path.name.lower() == name:
+            if read_gguf(path) is not None:
+                return path
+            logger.warning(f"{path} is cut off or damaged, so it is not used.")
+    return None
+
+
+def download_gguf(model, model_dir):
+    """Download org/repo/name.gguf from Hugging Face. The link to the file on the website works too."""
+    from huggingface_hub import hf_hub_download
+
+    match = re.fullmatch(r"(?:https://huggingface\.co/)?(\w[\w.-]*/[\w.-]+)/(?:(?:blob|resolve)/main/)?([^:\\?]+)", str(model))
+    if match is None:
+        raise ValueError(f"{model} was not found. Give the path of the file, or download it with its Hugging Face id and "
+                         "file name, such as 'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf'.")
+    logger.info(f"{match[2]} was not found. Downloading it to {model_dir or 'the Hugging Face cache'}")
+    return Path(hf_hub_download(match[1], match[2], cache_dir=model_dir))
+
+
+def load_gguf(path, class_name, config_dir, dtype):
+    """Load the transformer from a GGUF file. The weights stay compressed, and config_dir has its config.json."""
+    import diffusers
+    import gguf
+    import torch
+    from diffusers.models.model_loading_utils import load_gguf_checkpoint
+    from diffusers.quantizers.gguf.utils import dequantize_gguf_tensor
+
+    weights = load_gguf_checkpoint(str(path))
+    for name, tensor in weights.items():
+        # Diffusers only unpacks compressed weights in linear layers. This format isn't compressed, but it is also used
+        # for other layers.
+        if getattr(tensor, "quant_type", None) == gguf.GGMLQuantizationType.BF16:
+            weights[name] = dequantize_gguf_tensor(tensor).to(torch.bfloat16)
+    settings = diffusers.GGUFQuantizationConfig(compute_dtype=dtype)
+    return getattr(diffusers, class_name).from_single_file(weights, config=str(config_dir), quantization_config=settings, dtype=dtype)
+
+
 # %% GPU memory and model lookup
 def gpu_gb():
     """GPU memory in GB, or None without a CUDA GPU."""
@@ -429,21 +586,38 @@ def gpu_gb():
     return torch.cuda.get_device_properties(0).total_memory / 1e9
 
 
-def best_mode(gpu, total, largest, working=WORKING_GB):
-    """The best memory mode that should fit, or None if even 4-bit looks too large."""
+def best_mode(gpu, total, largest, working=WORKING_GB, gguf=0):
+    """The best memory mode that should fit, or None if even 4-bit looks too large.
+
+    With a GGUF file of this size, largest is the largest of the other parts, because 4bit doesn't compress the file further.
+    """
     if gpu >= total + working:
         return "full"
-    if gpu >= largest + working:
+    if gpu >= max(largest, gguf) + working:
         return "offload"
-    if gpu >= largest * 0.3 + working:
+    if gpu >= max(largest * 0.3, gguf) + working:
         return "4bit"
     return None
+
+
+def model_sizes(preset):
+    """The sizes for best_mode, or None if they are unknown."""
+    if "total" not in preset:
+        return None
+    sizes = {"total": preset["total"], "largest": preset["largest"]}
+    if "gguf" in preset:
+        others = preset["total"] - preset["transformer"]
+        gguf = size_gb(preset["gguf"].resolve())  # in the Hugging Face cache, it is a link
+        sizes = {"total": others + gguf, "largest": min(preset["largest"], others), "gguf": gguf}
+    return sizes
 
 
 def preset(model):
     """Look up a name from MODELS. Anything else is a Hugging Face id or a local folder."""
     if model in MODELS:
         return MODELS[model]
+    if model.lower().endswith("-gguf") and not Path(model).exists():
+        raise ValueError(f"{model} has several files. Add the name of one, such as {model}/name-Q4_K_M.gguf")
     if "/" not in model and not Path(model).exists():
         raise ValueError(f"Unknown model {model!r}. Use one of {', '.join(MODELS)}, or a Hugging Face id.")
     return {"repo": model}
@@ -486,8 +660,8 @@ def pipeline_class(repo, config, with_image, video):
     return cls
 
 
-def quantization(config, dtype):
-    """4-bit settings for the image model and the text encoders."""
+def quantization(config, dtype, without=()):
+    """4-bit settings for the image model and the text encoders, except for the parts in without."""
     from diffusers import BitsAndBytesConfig as DiffusersBnb
     from diffusers.quantizers import PipelineQuantizationConfig
     from transformers import BitsAndBytesConfig as TransformersBnb
@@ -495,7 +669,7 @@ def quantization(config, dtype):
     bnb = {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": dtype}
     mapping = {}
     for name, value in config.items():
-        if not isinstance(value, (list, tuple)) or value[0] is None:
+        if not isinstance(value, (list, tuple)) or value[0] is None or name in without:
             continue
         if name.startswith(("transformer", "unet")):
             mapping[name] = DiffusersBnb(**bnb)

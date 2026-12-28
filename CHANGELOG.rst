@@ -18,5 +18,6 @@ Added
 * ``remove_leftovers``: remove the leftover download files of a complete model
 * Without ``model_dir``, the folders of ComfyUI, LM Studio, Stability Matrix and InvokeAI are searched too
 * Unfinished downloads are resumed where they are, with a message
+* GGUF files of FLUX.2, Qwen-Image-2.1 and Wan can be used as ``model``
 * ``save``: save the last images or the last video
 * Command line: ``pixmotion text2image ...`` and the other methods

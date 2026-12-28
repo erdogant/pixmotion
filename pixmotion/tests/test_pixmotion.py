@@ -9,7 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import gguf
 import matplotlib
+import numpy as np
 matplotlib.use('Agg')  # Use non-interactive backend for tests
 from PIL import Image
 
@@ -36,6 +38,29 @@ def make_model(folder, weights=('diffusion_pytorch_model.safetensors',)):
     for name in weights:
         write_weights(folder / 'unet' / name)
     return folder
+
+
+FLUX2 = {'double_stream_modulation_img.lin.weight': (1, 1), 'img_in.weight': (3072, 1)}
+QWEN = {'model.diffusion_model.modulation.1.weight': (1, 1), 'model.diffusion_model.img_in.weight': (4096, 64)}
+WAN = {'patch_embedding.weight': (3072, 48, 1, 1)}
+
+
+def write_gguf(path, tensors):
+    """Write a GGUF file with tensors of these shapes, or with these (compressed array, type) pairs."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer = gguf.GGUFWriter(path, 'test')
+    writer.add_array('names', ['a', 'b'])
+    writer.add_array('numbers', [1, 2, 3])
+    for name, value in tensors.items():
+        if isinstance(value[0], np.ndarray):  # (compressed array, type)
+            writer.add_tensor(name, value[0], raw_dtype=value[1])
+        else:
+            writer.add_tensor(name, np.zeros(value, dtype=np.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    return path
 
 
 class FakePipe:
@@ -226,6 +251,120 @@ class TestFindModel(unittest.TestCase):
         write_weights(folder / 'safety_checker' / 'model.safetensors')
         (folder / 'model_index.json').write_text(json.dumps(PARTS))
         self.assertEqual(utils.find_incomplete(utils.list_folders(self.root)), [])
+
+
+class TestGguf(unittest.TestCase):
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def test_recognize_base(self):
+        files = {
+            'flux-2-klein-4b-Q4_K_M.gguf': (FLUX2, 'flux2-klein-4b'),
+            'flux-2-klein-base-4b-Q4_K_M.gguf': (FLUX2, 'black-forest-labs/FLUX.2-klein-base-4B'),
+            'qwen-image-2.1-Q8_0.gguf': (QWEN, 'qwen-2.1'),
+            'qwen-image-2.1-turbo-Q8_0.gguf': (QWEN, 'qwen-2.1-turbo'),
+            'wan.gguf': (WAN, 'wan2.2-5b'),
+            'wan-vace.gguf': ({**WAN, 'vace_blocks.0.weight': (1, 1)}, None),
+            'language-model.gguf': ({'token_embd.weight': (4, 4)}, None),
+        }
+        for name, (tensors, base) in files.items():
+            path = write_gguf(self.root / name, tensors)
+            self.assertEqual(utils.gguf_base(path), base, name)
+        path.write_bytes(b'not a model')
+        self.assertIsNone(utils.read_gguf(path))
+        path.write_bytes(b'GGUF')
+        self.assertIsNone(utils.read_gguf(path))
+
+    def test_find(self):
+        model = pixmotion(model='wan.gguf', model_dir=self.root)
+        self.assertIsNone(model.find_model())
+        cached = write_gguf(self.root / 'models--org--Wan-GGUF' / 'snapshots' / 'abc' / 'deep' / 'wan.gguf', WAN)
+        self.assertEqual(model.find_model(), cached)
+        self.assertEqual(model.find_model('org/Wan-GGUF/deep/WAN.gguf'), cached)
+        self.assertEqual(model.find_model(str(cached)), cached)
+        self.assertEqual(model.remove_leftovers(), [])
+        # A file that is cut off is not used.
+        cached.write_bytes(cached.read_bytes()[:-1])
+        self.assertIsNone(model.find_model())
+        plain = write_gguf(self.root / 'unet' / 'wan.gguf', WAN)
+        self.assertEqual(model.find_model(), plain)
+
+    def test_download(self):
+        with mock.patch('huggingface_hub.hf_hub_download', return_value='x') as download:
+            for name in ('org/repo-GGUF/sub/a.gguf', 'https://huggingface.co/org/repo-GGUF/blob/main/sub/a.gguf'):
+                utils.download_gguf(name, self.root)
+                self.assertEqual(download.call_args.args, ('org/repo-GGUF', 'sub/a.gguf'))
+            download.reset_mock()
+            for name in ('a.gguf', 'D:/models/a.gguf', 'D:\\models\\sub\\a.gguf', './models/sub/a.gguf', '/models/sub/a.gguf'):
+                with self.assertRaises(ValueError):
+                    utils.download_gguf(name, self.root)
+            download.assert_not_called()
+        with self.assertRaises(ValueError):
+            utils.preset('org/repo-GGUF')
+
+    def test_preset(self):
+        write_gguf(self.root / 'wan.gguf', WAN)
+        other = write_gguf(self.root / 'other.gguf', {'x': (1, 1)})
+        preset = pixmotion(model_dir=self.root)._preset('wan.gguf')
+        self.assertEqual((preset['base'], preset['fps'], preset['gguf']), ('wan2.2-5b', 24, self.root / 'wan.gguf'))
+        with self.assertRaises(ValueError):
+            pixmotion()._preset(other)
+        with self.assertRaises(ValueError):
+            pixmotion(base_model='sdxl')._preset(other)
+        self.assertEqual(pixmotion(base_model='org/name')._preset(other)['repo'], 'org/name')
+        pixmotion(model_dir=self.root).models()
+
+    def test_memory_mode(self):
+        def mode(gpu, base, gb):
+            with mock.patch.object(utils, 'size_gb', return_value=gb):
+                return utils.best_mode(gpu, **utils.model_sizes({**utils.preset(base), 'gguf': Path('x')}))
+
+        self.assertEqual(mode(17, 'flux2-klein-4b', 2.6), 'full')
+        self.assertEqual(mode(12, 'flux2-klein-4b', 2.6), 'offload')
+        self.assertEqual(mode(17, 'qwen-2.1', 4.2), '4bit')
+        self.assertIsNone(mode(17, 'qwen-2.1', 15))
+
+    def test_base_without_transformer(self):
+        folder = self.root / 'models--some-org--Tiny-Model' / 'snapshots' / 'abc'
+        make_model(folder)
+        parts = {**PARTS, 'transformer': ['diffusers', 'Transformer']}
+        (folder / 'model_index.json').write_text(json.dumps(parts))
+        (folder / 'transformer').mkdir()
+        (folder / 'transformer' / 'config.json').write_text('{}')
+        model = pixmotion(model_dir=self.root)
+        self.assertIsNone(model.find_model(REPO))
+        self.assertEqual(model._locate(REPO, {}, without=('transformer',)), (str(folder), {}))
+        self.assertEqual(model.incomplete_models(), [])  # in use for a GGUF file, so not something to delete
+        (folder / 'unet' / 'diffusion_pytorch_model.safetensors').unlink()
+        self.assertEqual(len(model.incomplete_models()), 1)
+
+    def test_load_weights(self):
+        import torch
+        from diffusers import Flux2Transformer2DModel
+
+        torch.manual_seed(0)
+        config = dict(in_channels=4, num_layers=1, num_single_layers=1, attention_head_dim=32, num_attention_heads=1,
+                      joint_attention_dim=32, timestep_guidance_channels=32, axes_dims_rope=(8, 8, 8, 8), guidance_embeds=False)
+        original = Flux2Transformer2DModel(**config).eval()
+        original.save_config(self.root)
+        tensors, kinds = {}, gguf.GGMLQuantizationType
+        for name, value in original.state_dict().items():
+            value = value.numpy()
+            # Real files also store layers that aren't linear, such as norms, as BF16.
+            kind = kinds.BF16 if 'norm' in name else kinds.Q8_0 if value.shape[-1] % 32 == 0 else kinds.F32
+            tensors[name] = (gguf.quants.quantize(value, kind), kind)
+        path = write_gguf(self.root / 'tiny.gguf', tensors)
+        self.assertEqual(utils.read_gguf(path), {name: tuple(value.shape) for name, value in original.state_dict().items()})
+        loaded = utils.load_gguf(path, 'Flux2Transformer2DModel', self.root, torch.float32)
+        self.assertTrue(any(type(module).__name__ == 'GGUFLinear' for module in loaded.modules()))
+        inputs = dict(hidden_states=torch.randn(1, 4, 4), encoder_hidden_states=torch.randn(1, 3, 32), timestep=torch.tensor([0.5]),
+                      img_ids=torch.zeros(1, 4, 4), txt_ids=torch.zeros(1, 3, 4), return_dict=False)
+        with torch.inference_mode():
+            expected, result = original(**inputs)[0], loaded(**inputs)[0]
+        self.assertLess((result - expected).abs().max(), 0.05 * expected.abs().max())
 
 
 class TestKnownFolders(unittest.TestCase):
