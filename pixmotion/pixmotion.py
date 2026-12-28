@@ -143,7 +143,9 @@ class pixmotion():
         width, height = width // 32 * 32, height // 32 * 32
         options = {"width": width, "height": height, "num_images_per_prompt": n, **options}
         self.results = self._run(pipe, model, prompt, steps, seed, options).images
-        return self.results
+        # Return
+        if self.results and len(self.results)>0:
+            return self.results[0]
 
     def text_image2image(self, prompt, images, resolution=1024, steps=None, seed=None, n=1, model=None, memory=None, **options):
         """Edit or combine images with a text prompt.
@@ -188,7 +190,10 @@ class pixmotion():
             size = {k: v for k, v in (("width", width), ("height", height)) if k in accepted}
             options = {"image": images, **size, **options}
         self.results = self._run(pipe, model, prompt, steps, seed, {"num_images_per_prompt": n, **options}).images
-        return self.results
+
+        # Return
+        if self.results and len(self.results)>0:
+            return self.results[0]
 
     def text2video(self, prompt, width=None, height=None, seconds=5, steps=None, seed=None, model=None, memory=None, **options):
         """Create a short video from a text prompt.
