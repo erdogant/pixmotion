@@ -50,6 +50,7 @@ model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 | `text_image2video` | Bring an image to life with a text prompt. |
 | `cartoonize` | Redraw a picture as a cartoon, in a fixed set of styles and with a content filter. |
 | `models` | List the models, and which ones fit on your GPU. |
+| `gguf_versions` | Show the versions of a GGUF model, and which one fits best on your GPU. |
 | `find_model` | Check whether a model is already on disk. |
 | `incomplete_models` | Show incomplete models and leftover files that you can delete. |
 | `remove_leftovers` | Remove the leftover download files of a complete model. |
@@ -121,7 +122,20 @@ model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.ggu
 model.text2image('A red fox in the snow', seed=42)[0].save('fox.png')
 ```
 
-`model.models()` lists the GGUF files that it finds and can use. See [GGUF files](#gguf-files) for what else is downloaded.
+`model.models()` lists the GGUF files that it finds and can use.
+
+Most repos have several versions of the same model, such as Q4_K_M and Q8_0. Give only the name of the repo to use the best one
+that fits on your GPU, and see all versions with `gguf_versions`:
+
+```python
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models')   # quant='auto' is the default
+model.gguf_versions()   # size, memory mode, what is on disk, and which one is used
+
+# Or choose one yourself
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', quant='Q4_K_M', model_dir='D:/models')
+```
+
+See [GGUF files](#gguf-files) for what else is downloaded.
 
 ##### Create and edit images
 
@@ -172,6 +186,7 @@ Use one `pixmotion` object, because each object holds its own model in memory. `
 ```bash
 pixmotion models --model-dir D:/models
 pixmotion find flux2-klein-4b --model-dir D:/models
+pixmotion versions unsloth/FLUX.2-klein-4B-GGUF --model-dir D:/models
 pixmotion incomplete
 pixmotion clean flux2-klein-4b --model-dir D:/models
 pixmotion text2image "A red fox in the snow" -o fox.png --model flux2-klein-4b --model-dir D:/models
@@ -254,7 +269,10 @@ the base model, which pixmotion recognizes from the file. If they are not on dis
 | `wan2.1-1.3b` | 1.0 GB | 23 GB |
 | `wan2.2-5b` | 3.4 GB | 14 GB |
 
-- A lower number, such as Q2 or Q3, is smaller but loses more quality. Q8 stays closest to the original.
+- The number after Q is about how many bits are stored per weight. Q2 and Q3 are the smallest but lose the most quality, Q4_K_M is
+  a good middle, and Q8 is close to the original. S, M and L are the size within that number.
+- `quant='auto'` uses the best version on disk that fits. If there is none, it downloads the largest one that fits, up to Q8. It
+  tells you which one it chose. F16 is twice as large as Q8 for almost the same quality, so it is not chosen by itself.
 - The memory mode `4bit` compresses the text encoder too.
 - The name of a Turbo or base version should contain `turbo` or `base`, so keep the original file name.
 - If a file isn't recognized, such as one of another model, set the model it was made from: `pixmotion(model='my.gguf', base_model='org/name')`.

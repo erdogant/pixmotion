@@ -302,9 +302,6 @@ class TestGguf(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     utils.download_gguf(name, self.root)
             download.assert_not_called()
-        with self.assertRaises(ValueError):
-            utils.preset('org/repo-GGUF')
-
     def test_preset(self):
         write_gguf(self.root / 'wan.gguf', WAN)
         other = write_gguf(self.root / 'other.gguf', {'x': (1, 1)})
@@ -326,6 +323,55 @@ class TestGguf(unittest.TestCase):
         self.assertEqual(mode(12, 'flux2-klein-4b', 2.6), 'offload')
         self.assertEqual(mode(17, 'qwen-2.1', 4.2), '4bit')
         self.assertIsNone(mode(17, 'qwen-2.1', 15))
+
+    def test_choose_version(self):
+        gb = {'BF16': 7.75, 'Q2_K': 1.8, 'Q4_K_M': 2.6, 'Q6_K': 3.4, 'Q8_0': 4.3}
+        names = {f'flux-2-klein-4b-{version}.gguf': round(size * 1e9) for version, size in gb.items()}
+        info = SimpleNamespace(siblings=[SimpleNamespace(rfilename=name, size=size) for name, size in {**names, 'mmproj-BF16.gguf': 1, 'README.md': 1}.items()])
+        repo = 'org/FLUX.2-klein-4B-GGUF'
+        online = mock.patch('huggingface_hub.HfApi.model_info', return_value=info)
+        remote = mock.patch.object(utils, '_remote_gguf_base', return_value='flux2-klein-4b')
+        gpu = mock.patch.object(utils, 'gpu_gb', return_value=17)
+
+        def chosen(gpu_gb=17, **kwargs):
+            gpu_mock.return_value = gpu_gb
+            found = [item for item in pixmotion(model=repo, model_dir=self.root, **kwargs).gguf_versions() if item['chosen']]
+            return found[0]['version'], found[0]['mode']
+
+        with online as api, remote, gpu as gpu_mock:
+            self.assertEqual(chosen(24), ('Q8_0', 'full'))  # not BF16
+            self.assertEqual(chosen(12), ('Q8_0', 'offload'))
+            self.assertEqual(chosen(6.5), ('Q6_K', '4bit'))
+            self.assertEqual(chosen(4), ('Q2_K', None))
+            self.assertEqual(chosen(15, memory='full'), ('Q6_K', 'full'))
+            self.assertEqual(chosen(quant='q4_k_m'), ('Q4_K_M', 'full'))
+            with self.assertRaises(ValueError):
+                chosen(quant='Q5_K_M')
+            with mock.patch('huggingface_hub.hf_hub_download', return_value=write_gguf(self.root / 'x' / 'new.gguf', FLUX2)) as download:
+                pixmotion(model=repo, model_dir=self.root)._preset(repo)
+            self.assertEqual(download.call_args.args, (repo, 'flux-2-klein-4b-Q8_0.gguf'))
+            # A version on disk that fits is used, also without a connection.
+            path = write_gguf(self.root / 'models--org--FLUX.2-klein-4B-GGUF' / 'snapshots' / 'abc' / 'flux-2-klein-4b-Q4_K_M.gguf', FLUX2)
+            with self.assertLogs('pixmotion', 'INFO') as logs:
+                self.assertEqual(pixmotion(model_dir=self.root).find_model(repo), path)
+            self.assertIn("quant='Q8_0'", logs.output[-2])
+            api.side_effect = OSError
+            self.assertEqual(pixmotion(model_dir=self.root)._preset(repo)['gguf'], path)
+            with self.assertRaises(OSError):
+                pixmotion(model_dir=self.root / 'x').find_model(repo)
+            # Different models in one repo.
+            api.side_effect = None
+            info.siblings.append(SimpleNamespace(rfilename='other-Q8_0.gguf', size=1))
+            with self.assertRaises(ValueError):
+                chosen()
+
+    def test_version_names(self):
+        names = {'flux-2-klein-4b-Q4_K_M.gguf': 'Q4_K_M', 'x-q8_0.gguf': 'Q8_0', 'x-UD-Q4_K_XL.gguf': 'UD-Q4_K_XL', 'x-BF16.gguf': 'BF16',
+                 'Qwen-Image-2.1.gguf': None, 'README.md': None}
+        self.assertEqual({name: utils.gguf_version(name) for name in names}, names)
+        self.assertTrue(utils.is_gguf_repo('city96/FLUX.2-dev-gguf'))
+        for name in ('org/repo-GGUF/a.gguf', 'a.gguf', 'org/a.gguf', 'Qwen/Qwen-Image-2.1', 'D:/models/x-GGUF'):
+            self.assertFalse(utils.is_gguf_repo(name), name)
 
     def test_base_without_transformer(self):
         folder = self.root / 'models--some-org--Tiny-Model' / 'snapshots' / 'abc'

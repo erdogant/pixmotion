@@ -44,6 +44,10 @@ model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.ggu
 model.text2image('A red fox in the snow', seed=42)
 model.show()
 
+# Only the repo: choose the best version for your GPU, and show all versions
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir=model_dir)
+model.gguf_versions()
+
 # A file that you already have: its path, or only its name to search for it in model_dir
 model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir=model_dir)
 model.find_model()

@@ -11,6 +11,7 @@ diffusers, are imported where they are used, so that importing pixmotion stays f
 
 """
 import inspect
+import io
 import json
 import math
 import os
@@ -465,6 +466,15 @@ def read_gguf(path):
         The shape of each tensor as {name: shape}, or None if the file can't be read or is cut off.
 
     """
+    try:
+        with open(path, "rb") as file:
+            return _read_gguf(file, Path(path).stat().st_size)
+    except OSError:
+        return None
+
+
+def _read_gguf(file, file_size):
+    """See read_gguf. The size is given separately, because file may hold only the first part."""
     import gguf
 
     def read(kind):
@@ -486,30 +496,29 @@ def read_gguf(path):
                 read_value(kind)
 
     try:
-        with open(path, "rb") as file:
-            if file.read(4) != b"GGUF" or read("I") not in (2, 3):
-                return None
-            tensors, settings = read("Q"), read("Q")
-            alignment = 32
-            for _ in range(settings):
-                name, value = read_string(), read_value(read("I"))
-                if name == "general.alignment":
-                    alignment = value
-            shapes, end = {}, 0
-            for _ in range(tensors):
-                name = read_string()
-                shape = tuple(read("Q") for _ in range(read("I")))[::-1]
-                block, size = gguf.GGML_QUANT_SIZES[read("I")]
-                shapes[name] = shape
-                end = max(end, read("Q") + math.prod(shape) // block * size)
-            start = -(-file.tell() // alignment) * alignment
-        return shapes if Path(path).stat().st_size >= start + end else None
+        if file.read(4) != b"GGUF" or read("I") not in (2, 3):
+            return None
+        tensors, settings = read("Q"), read("Q")
+        alignment = 32
+        for _ in range(settings):
+            name, value = read_string(), read_value(read("I"))
+            if name == "general.alignment":
+                alignment = value
+        shapes, end = {}, 0
+        for _ in range(tensors):
+            name = read_string()
+            shape = tuple(read("Q") for _ in range(read("I")))[::-1]
+            block, size = gguf.GGML_QUANT_SIZES[read("I")]
+            shapes[name] = shape
+            end = max(end, read("Q") + math.prod(shape) // block * size)
+        start = -(-file.tell() // alignment) * alignment
+        return shapes if file_size >= start + end else None
     except (OSError, ValueError, KeyError, struct.error, MemoryError, OverflowError):
         return None
 
 
-def gguf_base(path):
-    """Recognize the base model of a GGUF file from its tensors and its name.
+def gguf_base(path, shapes=None):
+    """Recognize the base model of a GGUF file from its tensors and its name. None reads the tensors from the file.
 
     Returns
     -------
@@ -517,7 +526,7 @@ def gguf_base(path):
         A name from MODELS or a Hugging Face id, or None if it isn't a complete file of a known image or video model.
 
     """
-    shapes = {name.removeprefix("model.diffusion_model."): shape for name, shape in (read_gguf(path) or {}).items()}
+    shapes = {name.removeprefix("model.diffusion_model."): shape for name, shape in (shapes or read_gguf(path) or {}).items()}
     name = Path(path).name.lower()
     size = shapes.get("img_in.weight")
     if "double_stream_modulation_img.lin.weight" in shapes and size:
@@ -556,6 +565,100 @@ def download_gguf(model, model_dir):
                          "file name, such as 'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf'.")
     logger.info(f"{match[2]} was not found. Downloading it to {model_dir or 'the Hugging Face cache'}")
     return Path(hf_hub_download(match[1], match[2], cache_dir=model_dir))
+
+
+def is_gguf_repo(model):
+    """True for the Hugging Face id of a repo with GGUF files, such as unsloth/FLUX.2-klein-4B-GGUF."""
+    return re.fullmatch(r"\w[\w.-]*/[\w.-]+[-_.]gguf", str(model), re.IGNORECASE) is not None and not is_gguf(model)
+
+
+def gguf_version(name):
+    """The version in the name of a GGUF file, such as Q4_K_M, or None."""
+    match = re.search(r"[-_.]((?:UD-)?I?Q\d(?:_[0-9A-Z]+)*|BF16|F16|F32)\.gguf$", name, re.IGNORECASE)
+    return match and match[1].upper()
+
+
+def gguf_versions(repo, folders, base=None):
+    """List the versions in a repo with GGUF files, and which ones are on disk. Nothing is downloaded, except for a short
+    piece of one file to recognize the base model. Without a connection, only the versions on disk are listed.
+
+    Returns
+    -------
+    tuple
+        (list of dict with version, name, gb and path, from small to large; name of the base model)
+
+    """
+    on_disk = list_gguf(folders)
+    try:
+        from huggingface_hub import HfApi
+
+        files = {file.rfilename: file.size for file in HfApi().model_info(repo, files_metadata=True).siblings}
+    except Exception:  # no connection, for which each version of huggingface_hub has other errors
+        cached = "models--" + repo.replace("/", "--").lower()
+        on_disk = [path for path in on_disk if cached in (parent.name.lower() for parent in path.parents)]
+        if not on_disk:
+            raise
+        logger.warning(f"Could not reach {repo}, so only the versions on disk are used.")
+        files = {path.name: path.stat().st_size for path in on_disk}
+
+    paths = {}
+    for path in on_disk:
+        paths.setdefault(path.name.lower(), path)
+    versions = {}
+    for name, size in sorted(files.items(), key=lambda item: item[1] or 0):
+        version = gguf_version(name)
+        if version is None or name.split("/")[-1].lower().startswith("mmproj"):  # that is a part of a language model
+            continue
+        if version in versions:
+            raise ValueError(f"{repo} has more than one {version} file: {versions[version]['name']} and {name}. "
+                             f"Choose one yourself, such as model='{repo}/{name}'")
+        path = paths.get(name.split("/")[-1].lower())
+        if path and read_gguf(path) is None:  # cut off
+            path = None
+        versions[version] = {"version": version, "name": name, "gb": size / 1e9, "path": path}
+    if not versions:
+        raise ValueError(f"{repo} has no GGUF files with a version such as Q4_K_M in their name. Give the name of the file.")
+    versions = list(versions.values())
+    if base is None:
+        found = next((item for item in versions if item["path"]), None)
+        base = gguf_base(found["path"]) if found else _remote_gguf_base(repo, versions[0])
+    return versions, base
+
+
+def _remote_gguf_base(repo, version, length=4_000_000):
+    """Recognize the base model from the start of a file on Hugging Face."""
+    from huggingface_hub import HfFileSystem
+
+    start = HfFileSystem().cat_file(f"{repo}/{version['name']}", start=0, end=min(length, round(version["gb"] * 1e9)))
+    shapes = _read_gguf(io.BytesIO(start), version["gb"] * 1e9)
+    return gguf_base(version["name"], shapes) if shapes else None
+
+
+def choose_gguf(versions, base, gpu, memory="auto"):
+    """Choose the version with the best quality that fits on the GPU.
+
+    Adds the memory mode of each version as mode, which is None if it is too large. F16 and BF16 are only chosen if there
+    is nothing else: they are twice as large as Q8, for almost the same quality.
+
+    Returns
+    -------
+    dict
+        One of the versions: the best one that fits, or else the smallest one.
+
+    """
+    # The base version of FLUX.2 klein isn't in MODELS, but has the same size.
+    info = MODELS.get({name["repo"]: key for key, name in MODELS.items()}.get(base.replace("-base-", "-"), base), {})
+    for item in versions:
+        if "transformer" in info:
+            sizes = model_sizes({**info, "gguf": item["gb"]})
+        else:  # the size of the other parts is unknown
+            sizes = {"total": item["gb"], "largest": 0, "gguf": item["gb"]}
+        mode = best_mode(gpu, working=info.get("working", WORKING_GB), **sizes)
+        if mode and memory != "auto":  # a mode that was asked for has to fit
+            mode = memory if MEMORY_MODES.index(mode) <= MEMORY_MODES.index(memory) else None
+        item["mode"] = mode
+    compressed = [item for item in versions if "F" not in item["version"]] or versions
+    return next((item for item in reversed(compressed) if item["mode"]), compressed[0])
 
 
 def load_gguf(path, class_name, config_dir, dtype):
@@ -607,7 +710,9 @@ def model_sizes(preset):
     sizes = {"total": preset["total"], "largest": preset["largest"]}
     if "gguf" in preset:
         others = preset["total"] - preset["transformer"]
-        gguf = size_gb(preset["gguf"].resolve())  # in the Hugging Face cache, it is a link
+        gguf = preset["gguf"]  # the size, or the file, which is a link in the Hugging Face cache
+        if isinstance(gguf, Path):
+            gguf = size_gb(gguf.resolve())
         sizes = {"total": others + gguf, "largest": min(preset["largest"], others), "gguf": gguf}
     return sizes
 
@@ -616,8 +721,6 @@ def preset(model):
     """Look up a name from MODELS. Anything else is a Hugging Face id or a local folder."""
     if model in MODELS:
         return MODELS[model]
-    if model.lower().endswith("-gguf") and not Path(model).exists():
-        raise ValueError(f"{model} has several files. Add the name of one, such as {model}/name-Q4_K_M.gguf")
     if "/" not in model and not Path(model).exists():
         raise ValueError(f"Unknown model {model!r}. Use one of {', '.join(MODELS)}, or a Hugging Face id.")
     return {"repo": model}
