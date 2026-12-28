@@ -450,6 +450,15 @@ def size_gb(path):
 
 
 # %% Single files
+def _import_gguf():
+    try:
+        import gguf
+    except ImportError as error:
+        raise ImportError("GGUF files need the package gguf. Install it with this command, and restart Python: "
+                          "python -m pip install gguf") from error
+    return gguf
+
+
 def is_gguf(model):
     return str(model).lower().endswith(".gguf")
 
@@ -533,7 +542,7 @@ def read_gguf(path):
 
 def _read_gguf(file, file_size):
     """See read_gguf. The size is given separately, because file may hold only the first part."""
-    import gguf
+    gguf = _import_gguf()
 
     def read(kind):
         return struct.unpack(f"<{kind}", file.read(struct.calcsize(f"<{kind}")))[0]
@@ -695,8 +704,8 @@ def choose_gguf(versions, base, gpu, memory="auto"):
 
 def load_gguf(path, class_name, config_dir, dtype):
     """Load the transformer from a GGUF file. The weights stay compressed, and config_dir has its config.json."""
+    gguf = _import_gguf()
     import diffusers
-    import gguf
     import torch
     from diffusers.models.model_loading_utils import load_gguf_checkpoint
     from diffusers.quantizers.gguf.utils import dequantize_gguf_tensor
@@ -942,6 +951,38 @@ def model_sizes(preset):
             gguf = size_gb(gguf.resolve())
         sizes = {"total": others + gguf, "largest": min(preset["largest"], others), "gguf": gguf}
     return sizes
+
+
+def is_short_name(model):
+    """True for a name that is not in MODELS, not a Hugging Face id, and not a file or folder."""
+    model = str(model)
+    return not (model in MODELS or "/" in model or is_gguf(model) or is_safetensors(model) or Path(model).exists())
+
+
+def resolve_name(model, folders):
+    """Complete the name of a file without its extension, or of a downloaded GGUF repo without its organization.
+
+    Other names are returned as they are, such as 'gguf'. Raises a ValueError if a name is unknown.
+    """
+    if not is_short_name(model):
+        return str(model)
+    name = model.lower()
+    if name == "gguf":
+        return name
+    files = list_files(folders, ".gguf") + list_files(folders, ".safetensors")
+    for path in files:
+        if path.stem.lower() == name:
+            return str(path)
+    for folder in folders:
+        repo = folder.name.removeprefix("models--").replace("--", "/", 1)
+        if folder.name.startswith("models--") and repo.lower().endswith(f"/{name}") and is_gguf_repo(repo):
+            return repo
+    found = [path.name for path in files if is_gguf(path) and gguf_base(path)]
+    raise ValueError(f"Unknown model {model!r}. Use one of:\n"
+                     f"- a name: {', '.join(MODELS)}\n"
+                     "- 'gguf', for the best GGUF file on disk\n"
+                     f"- a GGUF or .safetensors file{', such as ' + ', '.join(found[:5]) if found else ''}\n"
+                     "- a Hugging Face id, such as 'unsloth/FLUX.2-klein-4B-GGUF'")
 
 
 def preset(model):

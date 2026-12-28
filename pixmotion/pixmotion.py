@@ -38,6 +38,7 @@ class pixmotion():
             Model for images: a name from pixmotion().models(), a Hugging Face id, or a local folder in diffusers format.
             Or a GGUF file with a compressed FLUX.2, Qwen-Image-2.1 or Wan model: its path, only its file name to search
             for it, or 'org/repo/name.gguf' to download it if it isn't there. With only 'org/repo-GGUF', quant chooses the file.
+            With only 'gguf', the best GGUF file on disk for this GPU is used.
             A .safetensors file, such as those of ComfyUI, works the same way: a Stable Diffusion XL checkpoint, or a
             FLUX.2, Qwen-Image-2.1 or Wan model. Parts that are not in the file, such as the text encoder, come from the
             base model, and are downloaded if needed.
@@ -57,7 +58,7 @@ class pixmotion():
             Only for GGUF and .safetensors files: the model it was made from, as a name from pixmotion().models(), a
             Hugging Face id, or a local folder. None recognizes it from the file.
         quant : str, default='auto'
-            Only for a repo with GGUF files, such as model='unsloth/FLUX.2-klein-4B-GGUF': the version to use, such as
+            Only for model='gguf' and a repo with GGUF files, such as model='unsloth/FLUX.2-klein-4B-GGUF': the version to use, such as
             'Q4_K_M'. A higher number has a better quality and needs more memory. 'auto' uses the best one on disk that
             fits on the GPU, or else downloads the best one that fits. See gguf_versions().
 
@@ -80,6 +81,8 @@ class pixmotion():
         >>> model = pixmotion(model='D:/ComfyUI/models/checkpoints/my_sdxl.safetensors')
         >>> # Choose the best GGUF file for this GPU
         >>> model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF', model_dir='D:/models')
+        >>> # The best GGUF file that is already on disk
+        >>> model = pixmotion(model='gguf', model_dir='D:/models')
 
         References
         ----------
@@ -99,6 +102,7 @@ class pixmotion():
         self._key = None
         self._filter = None
         self._single = {}
+        self._names = {}
 
     def text2image(self, prompt, width=1024, height=1024, steps=None, seed=None, n=1, model=None, memory=None, **options):
         """Create images from a text prompt.
@@ -125,7 +129,7 @@ class pixmotion():
         list of PIL images.
 
         """
-        model = model or self.model
+        model = self._resolve(model or self.model, memory)
         pipe = self.load(model, memory)
         width, height = width // 32 * 32, height // 32 * 32
         options = {"width": width, "height": height, "num_images_per_prompt": n, **options}
@@ -158,7 +162,7 @@ class pixmotion():
             images = [images]
         if not images:
             raise ValueError("Give at least one image")
-        model = model or self.model
+        model = self._resolve(model or self.model, memory)
         pipe = self.load(model, memory, with_image=True)
         accepted = utils.parameters(type(pipe))
         is_qwen21 = "output_resolution" in accepted
@@ -196,7 +200,7 @@ class pixmotion():
         Video. Use .save('name.mp4').
 
         """
-        model = model or self.video_model
+        model = self._resolve(model or self.video_model, memory, video=True)
         pipe = self.load(model, memory, video=True)
         default = self._preset(model).get("size", (832, 480))
         width, height = (width or default[0]) // 32 * 32, (height or default[1]) // 32 * 32
@@ -221,7 +225,7 @@ class pixmotion():
         Video. Use .save('name.mp4').
 
         """
-        model = model or self.video_model
+        model = self._resolve(model or self.video_model, memory, video=True)
         pipe = self.load(model, memory, with_image=True, video=True)
         image = utils.open_image(image, keep_alpha=False)
         default = self._preset(model).get("size", (832, 480))
@@ -309,6 +313,7 @@ class pixmotion():
         memory = memory or self.memory
         if memory not in utils.MEMORY_MODES:
             raise ValueError(f"memory must be one of {utils.MEMORY_MODES}, got {memory!r}")
+        model = self._resolve(model, memory, video)
         key = (model, memory, with_image, video)
         if self._key == key:
             return self.pipe
@@ -455,13 +460,22 @@ class pixmotion():
         >>> model.find_model('flux2-klein-4b')
 
         """
-        model = model or self.model
+        folders = self._folders(model_dir)
+        try:
+            model = utils.resolve_name(model or self.model, folders)
+        except ValueError as error:
+            logger.info(error)
+            return None
+        if model.lower() == 'gguf':
+            found = self._best_gguf(folders) or self._best_gguf(folders, video=True)
+            logger.info(f"The GGUF file that is used: {found}" if found else "No GGUF file with an image or video model was found.")
+            return found
         if utils.is_gguf_repo(model):
             _, chosen, _ = self._choose_gguf(model, model_dir=model_dir)
             logger.info(f"{model} is in {chosen['path'].parent}" if chosen["path"] else f"{chosen['name']} of {model} was not found.")
             return chosen["path"]
         if utils.is_gguf(model) or utils.is_safetensors(model):
-            found = utils.find_file(model, self._folders(model_dir))
+            found = utils.find_file(model, folders)
             logger.info(f"{model} is in {found.parent}" if found else f"{model} was not found.")
             return found
         preset = utils.preset(model)
@@ -469,7 +483,6 @@ class pixmotion():
         if Path(repo).is_dir():
             parts = utils._components(Path(repo))
             return Path(repo) if parts and not utils._missing_parts(Path(repo), parts) else None
-        folders = self._folders(model_dir)
         found, _ = utils.find_model(repo, folders, preset.get("load", {}).get("variant"))
         if found:
             logger.info(f"{repo} is in {found}")
@@ -757,6 +770,49 @@ class pixmotion():
         logger.info(f"Version {chosen['version']} of {repo} ({chosen['gb']:.1f} GB): {reason}.")
         return versions, chosen, base
 
+    def _best_gguf(self, folders, memory=None, video=False):
+        """The best GGUF file on disk for this GPU, or None. This is the largest one that fits, up to Q8.
+
+        Models of which the other parts are on disk too come first, because the others need a large download.
+        """
+        groups = {}
+        for path in utils.list_files(folders, ".gguf"):
+            found = utils.gguf_base(path)
+            base = self.base_model or found
+            version = utils.gguf_version(path.name) or ""
+            if found is None or utils.preset(found).get("video", False) != video:
+                continue
+            if self.base_model and self.base_model not in (found, utils.preset(found)["repo"]):
+                continue
+            if self.quant.lower() in ('auto', version.lower()):
+                item = {"version": version, "gb": utils.size_gb(path.resolve()), "path": path}
+                groups.setdefault(base, []).append(item)
+        gpu = utils.gpu_gb() or 0
+        best = [utils.choose_gguf(sorted(items, key=lambda item: item["gb"]), base, gpu, memory or self.memory)
+                for base, items in groups.items()]
+        for base, item in zip(groups, best):
+            item["ready"] = utils.find_model(utils.preset(base)["repo"], folders, without=("transformer",))[0] is not None
+        fits = [item for item in best if item["mode"]]
+        chosen = max(fits, key=lambda item: (item["ready"], item["gb"])) if fits else min(best, key=lambda item: item["gb"], default=None)
+        return chosen and chosen["path"]
+
+    def _resolve(self, model, memory=None, video=False):
+        """Complete a short name: 'gguf', or the name of a file without its extension. Others are returned as they are."""
+        key = (str(model), video, self.base_model, self.quant)
+        if key not in self._names:
+            folders = self._folders() if utils.is_short_name(model) else []
+            name = utils.resolve_name(model, folders)
+            if name.lower() == 'gguf':
+                path = self._best_gguf(folders, memory, video)
+                if path is None:
+                    kind, repo = ("video", "unsloth/Wan2.2-TI2V-5B-GGUF") if video else ("image", "unsloth/FLUX.2-klein-4B-GGUF")
+                    raise ValueError(f"No GGUF file with a FLUX.2, Qwen-Image-2.1 or Wan {kind} model was found in "
+                                     f"{self.model_dir or 'the folders of known apps'}. To download one, use for example '{repo}' as the model.")
+                logger.info(f"Using {path.name}, the best GGUF file on disk for this GPU. models() shows the others.")
+                name = str(path)
+            self._names[key] = name
+        return self._names[key]
+
     def _preset(self, model, memory=None):
         """The settings of a model. For a single file, those of its base model plus the path of the file."""
         is_repo = utils.is_gguf_repo(model)
@@ -942,7 +998,7 @@ def main(argv=None):
                         "known apps, and download into the Hugging Face cache)")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("prompt")
-    common.add_argument("-m", "--model", help="a name from 'models', a Hugging Face id, or a GGUF or .safetensors file")
+    common.add_argument("-m", "--model", help="a name from 'models', a Hugging Face id, a GGUF or .safetensors file, or gguf for the best GGUF file on disk")
     common.add_argument("--base-model", help="for a GGUF or .safetensors file that isn't recognized: the model it was made from")
     common.add_argument("--quant", default="auto", help="for a repo with GGUF files: the version, such as Q4_K_M (default: the best one that fits)")
     common.add_argument("--memory", choices=utils.MEMORY_MODES, default="auto")
