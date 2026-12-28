@@ -507,7 +507,7 @@ class pixmotion():
         return None
 
     def gguf_versions(self, model=None, model_dir=None):
-        """Show the versions of a repo with GGUF files, how each one fits on this GPU, and which one is used.
+        """Show the versions of a GGUF model, how each one fits on this GPU, and which one is used.
 
         The number after Q is about how many bits are stored per weight. Higher is closer to the original model, and
         larger. The letters after K are the size within that number: S, M or L. Nothing is downloaded.
@@ -515,7 +515,10 @@ class pixmotion():
         Parameters
         ----------
         model : str
-            Hugging Face id, such as 'unsloth/FLUX.2-klein-4B-GGUF'. None uses the choice made at initialization.
+            Any GGUF model: the Hugging Face id of a repo, such as 'unsloth/FLUX.2-klein-4B-GGUF', one file in it, such as
+            'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', a link to either, a file on disk, or 'gguf'. For a
+            file on disk of which the repo is unknown, only the versions on disk are shown.
+            None uses the choice made at initialization.
         model_dir : str
             Directory to search for versions that are on disk. See find_model.
 
@@ -530,21 +533,52 @@ class pixmotion():
         >>> model.gguf_versions('unsloth/FLUX.2-klein-4B-GGUF')
 
         """
-        model = model or self.model
-        if not utils.is_gguf_repo(model):
-            raise ValueError(f"{model} is not the Hugging Face id of a repo with GGUF files, such as 'unsloth/FLUX.2-klein-4B-GGUF'.")
+        folders = self._folders(model_dir)
+        model = utils.resolve_name(model or self.model, folders)
+        if model.lower() == 'gguf':
+            path = self._best_gguf(folders) or self._best_gguf(folders, video=True)
+            if path is None:
+                raise ValueError("No GGUF file with an image or video model was found on disk. To see the versions of one that you can "
+                                 "download, use for example gguf_versions('unsloth/FLUX.2-klein-4B-GGUF').")
+            model = str(path)
         gpu = utils.gpu_gb()
-        versions, chosen, base = self._choose_gguf(model, model_dir=model_dir)
-        print(f"{model} (base model: {base})\nGPU: {f'{gpu:.0f} GB' if gpu else 'none found'}\n")
+        repo = None
+        if utils.is_gguf_repo(model):
+            repo = model
+            versions, chosen, base = self._choose_gguf(repo, model_dir=model_dir)
+        elif utils.is_gguf(model):
+            path, split = Path(model).expanduser(), utils.split_name(model)
+            if path.is_file():
+                cached = next((folder.name for folder in path.parents if folder.name.startswith("models--")), None)
+                split = cached and (cached.removeprefix("models--").replace("--", "/", 1), path.name)
+            elif split is None:
+                path = utils.find_file(model, folders)
+                if path is None:
+                    raise ValueError(f"{model} was not found. Give its path, or its Hugging Face id and file name, such as "
+                                     "'unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf'.")
+            repo = split and split[0]
+            versions, chosen, base = self._choose_gguf(repo or path.name, model_dir=model_dir, name=split[1] if split else path)
+        else:
+            name = {preset["repo"]: name for name, preset in utils.MODELS.items()}.get(model, model)
+            example = utils.GGUF_REPOS.get(name)
+            hint = f"To see its GGUF versions, use gguf_versions('{example}')." if example else (
+                "Use this with a GGUF model, such as gguf_versions('unsloth/FLUX.2-klein-4B-GGUF').")
+            raise ValueError(f"{model} is not a GGUF model, so it has no versions such as Q4_K_M. {hint}")
+        best = utils.choose_gguf(versions, base, gpu, self.memory) if gpu else chosen
+        print(f"{repo or chosen['path']} (base model: {base})\nGPU: {f'{gpu:.0f} GB' if gpu else 'none found'}\n")
         print(f"{'version':<12}{'size':<10}{'on disk':<9}{'this GPU':<11}")
         for item in versions:
             item["chosen"] = item is chosen
             mode = (item["mode"] or "too large") if gpu else "-"
             size = f"{item['gb']:.1f} GB"
             line = f"{item['version']:<12}{size:<10}{'yes' if item['path'] else 'no':<9}{mode:<11}"
-            print(f"{line}{'<- used' if item['chosen'] else ''}".rstrip())
-        print("\nA higher number after Q has a better quality and needs more memory. To choose one yourself, use for example\n"
-              f"pixmotion(model='{model}', quant='{chosen['version']}')")
+            note = "<- used" if item is chosen else "<- best for this GPU" if item is best and item["mode"] else ""
+            print(f"{line}{note}".rstrip())
+        print("\nA higher number after Q has a better quality and needs more memory.")
+        if repo:
+            print(f"To choose one yourself, use for example\npixmotion(model='{repo}/{best['name']}')")
+        else:
+            print("These are the versions on disk. To see all versions, use the Hugging Face id of the repo that the file came from.")
         return versions
 
     def remove_leftovers(self, model=None, model_dir=None):
@@ -755,14 +789,28 @@ class pixmotion():
             logger.warning(f"{model_dir} does not exist.")
         return utils.search_folders(model_dir)
 
-    def _choose_gguf(self, repo, memory=None, model_dir=None):
-        """Choose a file from a repo with GGUF files. Returns all versions, the chosen one, and the base model."""
-        versions, base = utils.gguf_versions(repo, self._folders(model_dir), self.base_model)
+    def _choose_gguf(self, repo, memory=None, model_dir=None, name=None):
+        """Choose a file from a repo with GGUF files. Returns all versions, the chosen one, and the base model.
+
+        With name, that file is chosen: its name in the repo, or its Path on disk if the repo is unknown.
+        """
+        folders = self._folders(model_dir)
+        if isinstance(name, Path):
+            versions, base = utils.gguf_versions_on_disk(name, folders)
+            base = self.base_model or base
+        else:
+            versions, base = utils.gguf_versions(repo, folders, self.base_model, name)
         if base is None:
             raise ValueError(f"{repo} is not a FLUX.2, Qwen-Image-2.1 or Wan model that pixmotion recognizes. It may hold a language "
                              "model or only a text encoder, which can't make images. If it is an image or video model, set base_model to the Hugging Face id of the model it was made from.")
         gpu = utils.gpu_gb()
         best = utils.choose_gguf(versions, base, gpu or 0, memory or self.memory)
+        if name:
+            file = Path(name).name.lower()
+            chosen = next((item for item in versions if Path(item["name"]).name.lower() == file), None)
+            if chosen is None:
+                raise ValueError(f"{repo} has no file {name}. Use one of {', '.join(item['name'] for item in versions)}.")
+            return versions, chosen, base
         if self.quant.lower() != 'auto':
             chosen = next((item for item in versions if item["version"] == self.quant.upper()), None)
             if chosen is None:
