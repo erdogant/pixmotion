@@ -106,6 +106,23 @@ To only download it, without loading it on the GPU:
 hf download Qwen/Qwen-Image-2.1 --cache-dir D:/models
 ```
 
+##### Use a GGUF file
+
+A `.gguf` file holds a compressed version of a FLUX.2, Qwen-Image-2.1 or Wan model, so it needs less memory and a smaller download.
+Pass it as the model, and use all methods as usual:
+
+```python
+# A file on disk: its path, or only its name to search for it in model_dir
+model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/models')
+
+# From Hugging Face: org/repo/file. It is downloaded if it isn't in model_dir yet
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/models')
+
+model.text2image('A red fox in the snow', seed=42)[0].save('fox.png')
+```
+
+`model.models()` lists the GGUF files that it finds and can use. See [GGUF files](#gguf-files) for what else is downloaded.
+
 ##### Create and edit images
 
 ```python
@@ -158,6 +175,7 @@ pixmotion find flux2-klein-4b --model-dir D:/models
 pixmotion incomplete
 pixmotion clean flux2-klein-4b --model-dir D:/models
 pixmotion text2image "A red fox in the snow" -o fox.png --model flux2-klein-4b --model-dir D:/models
+pixmotion text2image "A red fox in the snow" -o fox.png --model flux-2-klein-4b-Q4_K_M.gguf --model-dir D:/models
 pixmotion text_image2image "Make it night time" -i fox.png -o night.png
 pixmotion text2video "A red fox runs through the snow" -o fox.mp4
 pixmotion text_image2video "The fox turns its head" -i fox.png -o fox_moves.mp4 --seconds 3
@@ -217,8 +235,30 @@ model.remove_leftovers('flux2-klein-4b')   # removes partial files of old downlo
 
 Two layouts are recognized: the Hugging Face cache (`models--Qwen--Qwen-Image-2.1`), and a folder in diffusers format that has
 the name of the model (`Qwen-Image-2.1`, `Qwen--Qwen-Image-2.1` or `Qwen_Qwen-Image-2.1`).
-For a folder with another name, pass its path as `model`. Single files, such as the `.safetensors` checkpoints of ComfyUI and the
-`.gguf` files of LM Studio, are not used.
+For a folder with another name, pass its path as `model`. Single `.safetensors` files, such as the checkpoints of ComfyUI, are not
+used.
+
+---
+
+### GGUF files
+
+A GGUF file only replaces the transformer, the part that draws the image. The text encoder and the other smaller parts come from
+the base model, which pixmotion recognizes from the file. If they are not on disk yet, they are downloaded without the original transformer:
+
+| Base model | GGUF file with Q4_K_M | Other parts |
+|---|---|---|
+| `flux2-klein-4b` | 2.6 GB | 8 GB |
+| `flux2-klein-9b` | 5.7 GB | 17 GB, needs a login |
+| `flux2-dev` | 20 GB | 48 GB, needs a login |
+| `qwen-2.1`, `qwen-2.1-turbo` | 4.2 GB | 18 GB |
+| `wan2.1-1.3b` | 1.0 GB | 23 GB |
+| `wan2.2-5b` | 3.4 GB | 14 GB |
+
+- A lower number, such as Q2 or Q3, is smaller but loses more quality. Q8 stays closest to the original.
+- The memory mode `4bit` compresses the text encoder too.
+- The name of a Turbo or base version should contain `turbo` or `base`, so keep the original file name.
+- If a file isn't recognized, such as one of another model, set the model it was made from: `pixmotion(model='my.gguf', base_model='org/name')`.
+- Language models (most files of LM Studio), text encoders and Stable Diffusion XL as `.gguf` can't be used.
 
 ---
 

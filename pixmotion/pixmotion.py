@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 class pixmotion():
     """Create and edit images, and make short videos, with a model you can switch."""
 
-    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None):
+    def __init__(self, model=utils.DEFAULT_MODEL, video_model=utils.DEFAULT_VIDEO_MODEL, memory='auto', model_dir=None, base_model=None):
         """Initialize pixmotion with user-defined parameters.
 
         The weights are loaded on the first call and stay loaded for later calls. Using another model replaces it.
@@ -36,6 +36,9 @@ class pixmotion():
         ----------
         model : str, default='qwen-2.1'
             Model for images: a name from pixmotion().models(), a Hugging Face id, or a local folder in diffusers format.
+            Or a GGUF file with a compressed FLUX.2, Qwen-Image-2.1 or Wan model: its path, only its file name to search
+            for it, or 'org/repo/name.gguf' to download it if it isn't there. The text encoder and the other parts come
+            from the base model, and are downloaded if needed.
         video_model : str, default='wan2.2-5b'
             Model for videos.
         memory : str, default='auto'
@@ -48,6 +51,9 @@ class pixmotion():
             Directory for the models. It is searched recursively, and a complete model that is already there is used
             without downloading. Other models are downloaded into it. None searches the folders of the Hugging Face
             cache, ComfyUI, LM Studio, Stability Matrix and InvokeAI, and downloads into the Hugging Face cache.
+        base_model : str, default=None
+            Only for GGUF files: the model it was made from, as a name from pixmotion().models(), a Hugging Face id, or a
+            local folder. None recognizes it from the file.
 
         Returns
         -------
@@ -62,6 +68,8 @@ class pixmotion():
         >>> model.show()
         >>> model.save('fox_night.png')
         >>> model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
+        >>> # A GGUF file
+        >>> model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/models')
 
         References
         ----------
@@ -74,10 +82,12 @@ class pixmotion():
         self.video_model = video_model
         self.memory = memory
         self.model_dir = None if model_dir is None else Path(model_dir).expanduser()
+        self.base_model = base_model
         self.results = None
         self.pipe = None
         self._key = None
         self._filter = None
+        self._gguf = {}
 
     def text2image(self, prompt, width=1024, height=1024, steps=None, seed=None, n=1, model=None, memory=None, **options):
         """Create images from a text prompt.
@@ -177,7 +187,7 @@ class pixmotion():
         """
         model = model or self.video_model
         pipe = self.load(model, memory, video=True)
-        default = utils.preset(model).get("size", (832, 480))
+        default = self._preset(model).get("size", (832, 480))
         width, height = (width or default[0]) // 32 * 32, (height or default[1]) // 32 * 32
         return self._video(pipe, model, prompt, width, height, seconds, steps, seed, options)
 
@@ -203,7 +213,7 @@ class pixmotion():
         model = model or self.video_model
         pipe = self.load(model, memory, with_image=True, video=True)
         image = utils.open_image(image, keep_alpha=False)
-        default = utils.preset(model).get("size", (832, 480))
+        default = self._preset(model).get("size", (832, 480))
         width, height = utils.size_like(image, resolution * resolution if resolution else default[0] * default[1])
         image = image.resize((width, height), Image.Resampling.LANCZOS)
         return self._video(pipe, model, prompt, width, height, seconds, steps, seed, {"image": image, **options})
@@ -291,8 +301,6 @@ class pixmotion():
         key = (model, memory, with_image, video)
         if self._key == key:
             return self.pipe
-        preset = utils.preset(model)
-        repo = preset["repo"]
         gpu = utils.gpu_gb()
         if gpu is None:
             raise RuntimeError(
@@ -303,7 +311,10 @@ class pixmotion():
         import torch
         from diffusers import DiffusionPipeline
 
-        source, load_options = self._locate(repo, preset.get("load", {}))
+        preset = self._preset(model)
+        repo, gguf = preset["repo"], preset.get("gguf")
+        replaced = ("transformer",) if gguf else ()
+        source, load_options = self._locate(repo, preset.get("load", {}), without=replaced)
         cache = {k: v for k, v in load_options.items() if k == "cache_dir"}
         try:
             config = DiffusionPipeline.load_config(source, **cache)
@@ -312,6 +323,8 @@ class pixmotion():
                 f"Could not read {source} as a diffusers model. If it needs a login, accept its terms on "
                 f"https://huggingface.co/{repo} and run: hf auth login\n{error}"
             ) from error
+        if gguf and ("transformer" not in config or config.get("transformer_2", (None,))[0]):
+            raise ValueError(f"GGUF files don't work with {repo}, because it doesn't have exactly one transformer.")
         cls = utils.pipeline_class(repo, config, with_image, video)
         if self.pipe is not None and type(self.pipe) is cls and self._key[:2] == (model, memory):
             self._key = key  # one class does both tasks, so the loaded model fits
@@ -323,31 +336,37 @@ class pixmotion():
         if "AutoencoderKLWan" in config.get("vae", ()):  # this one needs full precision
             dtype = {"default": weights_dtype, "vae": torch.float32}
 
+        if gguf:
+            logger.info(f"Loading {gguf}, with the other parts of {repo}")
+            load_options["transformer"] = self._load_gguf(gguf, repo, source, cache, config, weights_dtype)
+
         def load(**kwargs):
             return cls.from_pretrained(source, dtype=dtype, **load_options, **kwargs)
 
         mode, pipe = memory, None
         if mode == "auto":
-            if "total" in preset:
-                total, largest = preset["total"], preset["largest"]
-            else:  # unknown size: load into normal memory and measure
+            sizes = utils.model_sizes(preset)
+            if sizes is None:  # unknown size: load into normal memory and measure
                 pipe = load()
-                parts = [
-                    sum(p.numel() * p.element_size() for p in part.parameters()) / 1e9
-                    for part in pipe.components.values()
+                parts = {
+                    name: sum(p.numel() * p.element_size() for p in part.parameters()) / 1e9
+                    for name, part in pipe.components.items()
                     if isinstance(part, torch.nn.Module)
-                ]
-                total, largest = sum(parts), max(parts)
-            mode = utils.best_mode(gpu, total, largest, preset.get("working", utils.WORKING_GB))
+                }
+                sizes = {"total": sum(parts.values())}
+                if gguf:
+                    sizes["gguf"] = parts.pop("transformer")
+                sizes["largest"] = max(parts.values())
+            mode = utils.best_mode(gpu, working=preset.get("working", utils.WORKING_GB), **sizes)
             if mode is None:
                 logger.warning(f"{model} is probably too large for this GPU. Run 'pixmotion models' for others.")
                 mode = "4bit"
-            logger.info(f"{model}: {total:.0f} GB of weights, {gpu:.0f} GB GPU, memory mode: {mode}")
+            logger.info(f"{model}: {sizes['total']:.0f} GB of weights, {gpu:.0f} GB GPU, memory mode: {mode}")
 
         if mode == "4bit":
             pipe = None  # drop the copy that was only measured
             gc.collect()
-            pipe = load(quantization_config=utils.quantization(config, weights_dtype))
+            pipe = load(quantization_config=utils.quantization(config, weights_dtype, without=replaced))
         elif pipe is None:
             pipe = load()
 
@@ -363,7 +382,7 @@ class pixmotion():
             if hasattr(getattr(pipe, "vae", None), "enable_tiling"):
                 pipe.vae.enable_tiling()  # decode in tiles to limit the memory peak
         self.pipe, self._key = pipe, key
-        self._report_leftovers(model)
+        self._report_leftovers(preset.get("base", model))
         return pipe
 
     def unload(self):
@@ -381,15 +400,15 @@ class pixmotion():
         Parameters
         ----------
         model : str
-            A name from pixmotion().models(), a Hugging Face id, or a local folder. None uses the choice made at
-            initialization.
+            A name from pixmotion().models(), a Hugging Face id, a local folder, or a GGUF file (see pixmotion).
+            None uses the choice made at initialization.
         model_dir : str
             Directory to search recursively. None uses the choice made at initialization, and if that is None too,
             the known folders of the Hugging Face cache, ComfyUI, LM Studio, Stability Matrix and InvokeAI.
 
         Returns
         -------
-        Path of the folder with a complete copy, or None. An incomplete copy is reported in a message.
+        Path of the folder with a complete copy, or of the GGUF file, or None. An incomplete copy is reported in a message.
 
         Examples
         --------
@@ -397,7 +416,12 @@ class pixmotion():
         >>> model.find_model('flux2-klein-4b')
 
         """
-        preset = utils.preset(model or self.model)
+        model = model or self.model
+        if utils.is_gguf(model):
+            found = utils.find_gguf(model, self._folders(model_dir))
+            logger.info(f"{model} is in {found.parent}" if found else f"{model} was not found.")
+            return found
+        preset = utils.preset(model)
         repo = preset["repo"]
         if Path(repo).is_dir():
             parts = utils._components(Path(repo))
@@ -509,6 +533,7 @@ class pixmotion():
                 found = "yes" if path else "partial" if utils.incomplete_copy(m["repo"], folders) else "no"
                 print(f"{name:<16}{size:<10}{found:<9}{mode or 'too large':<11}{m['note']}")
             print()
+        self._show_gguf(folders, gpu)
         print("You can also use the Hugging Face id of another diffusers model.")
 
     def show(self, figsize=None):
@@ -610,13 +635,63 @@ class pixmotion():
             logger.warning(f"{model_dir} does not exist.")
         return utils.search_folders(model_dir)
 
-    def _locate(self, repo, load_options):
-        """Use a complete copy on disk, or else finish or start the download. Returns the source and the load options."""
+    def _preset(self, model):
+        """The settings of a model. For a GGUF file, those of its base model plus the path of the file."""
+        if not utils.is_gguf(model):
+            return utils.preset(model)
+        key = (str(model), self.base_model)
+        if key not in self._gguf:
+            path = utils.find_gguf(model, self._folders()) or utils.download_gguf(model, self.model_dir)
+            if utils.read_gguf(path) is None:
+                raise ValueError(f"{path} is cut off or damaged. Download it again.")
+            base = self.base_model or utils.gguf_base(path)
+            if base is None:
+                raise ValueError(f"{path.name} is not a FLUX.2, Qwen-Image-2.1 or Wan model that pixmotion recognizes. If it is "
+                                 "an image or video model, set base_model to the Hugging Face id of the model it was made from.")
+            preset = utils.preset(base)
+            if base in utils.MODELS and "transformer" not in preset:
+                raise ValueError(f"GGUF files don't work with {base}.")
+            self._gguf[key] = {**preset, "gguf": path, "base": base}
+        return self._gguf[key]
+
+    def _load_gguf(self, path, repo, source, cache, config, dtype):
+        """Load the transformer from a GGUF file, with the settings from the base model."""
+        settings = Path(source) / "transformer" / "config.json"
+        if not settings.is_file():
+            from huggingface_hub import hf_hub_download
+
+            settings = Path(hf_hub_download(repo, "transformer/config.json", **cache))
+        return utils.load_gguf(path, config["transformer"][1], settings.parent, dtype)
+
+    def _show_gguf(self, folders, gpu):
+        """Print the GGUF files on disk that can be used, for models()."""
+        files = utils.list_gguf(folders)
+        if not files:
+            return
+        bases = {path: utils.gguf_base(path) for path in files}
+        known = [path for path in files if bases[path]]
+        width = max([len(path.name) for path in known], default=10) + 2
+        if known:
+            print(f"{'GGUF files':<{width}}{'size':<10}{'this GPU':<11}base model")
+        for path in known:
+            preset = {**utils.preset(bases[path]), "gguf": path}
+            sizes = utils.model_sizes(preset)
+            mode = utils.best_mode(gpu, working=preset.get("working", utils.WORKING_GB), **sizes) or "too large" if gpu and sizes else "-"
+            print(f"{path.name:<{width}}{f'{utils.size_gb(path.resolve()):.1f} GB':<10}{mode:<11}{bases[path]}")
+        if len(known) < len(files):
+            print(f"{len(files) - len(known)} other .gguf file(s) can't be used, such as language models or files that are cut off.")
+        print()
+
+    def _locate(self, repo, load_options, without=()):
+        """Use a complete copy on disk, or else finish or start the download. Returns the source and the load options.
+
+        The parts in without may be missing.
+        """
         load_options = dict(load_options)
         if Path(repo).exists():
             return repo, load_options
         folders = self._folders()
-        found, variant = utils.find_model(repo, folders, load_options.get("variant"))
+        found, variant = utils.find_model(repo, folders, load_options.get("variant"), without=without)
         if found:
             logger.info(f"Using {repo} from {found}")
             load_options.pop("variant", None)
@@ -653,7 +728,7 @@ class pixmotion():
     def _run(self, pipe, model, prompt, steps, seed, options):
         import torch
 
-        preset = utils.preset(model)
+        preset = self._preset(model)
         accepted = utils.parameters(type(pipe))
         unknown = set(options) - set(accepted)
         if unknown:
@@ -667,7 +742,7 @@ class pixmotion():
         return pipe(prompt=prompt, **kwargs)
 
     def _video(self, pipe, model, prompt, width, height, seconds, steps, seed, options):
-        fps = utils.preset(model).get("fps", 24)
+        fps = self._preset(model).get("fps", 24)
         frames = max(1, round(seconds * fps / 8)) * 8 + 1  # video models need a multiple of 4 or 8, plus 1
         options = {"width": width, "height": height, "num_frames": frames, "output_type": "pil", **options}
         self.results = utils.Video(self._run(pipe, model, prompt, steps, seed, options).frames[0], fps)
@@ -723,7 +798,8 @@ def main(argv=None):
                         "known apps, and download into the Hugging Face cache)")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("prompt")
-    common.add_argument("-m", "--model", help="a name from 'models', or a Hugging Face id")
+    common.add_argument("-m", "--model", help="a name from 'models', a Hugging Face id, or a GGUF file")
+    common.add_argument("--base-model", help="for a GGUF file that isn't recognized: the model it was made from")
     common.add_argument("--memory", choices=utils.MEMORY_MODES, default="auto")
     common.add_argument("--steps", type=int, help="default: the model's recommended number")
     common.add_argument("--guidance", type=float, help="how strictly to follow the prompt, if the model supports it")
@@ -740,7 +816,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("models", parents=[folder], help="list the models and what fits on this GPU")
     find = commands.add_parser("find", parents=[folder], help="check whether a model is already on disk")
-    find.add_argument("model", help="a name from 'models', or a Hugging Face id")
+    find.add_argument("model", help="a name from 'models', a Hugging Face id, or a GGUF file")
     commands.add_parser("incomplete", parents=[folder], help="show incomplete models and leftovers that you can delete")
     clean = commands.add_parser("clean", parents=[folder], help="remove the leftover download files of a complete model")
     clean.add_argument("model", help="a name from 'models', or a Hugging Face id")
@@ -769,7 +845,7 @@ def main(argv=None):
     toon.add_argument("--output-folder", default="output")
     args = parser.parse_args(argv)
 
-    model = pixmotion(model_dir=args.model_dir)
+    model = pixmotion(model_dir=args.model_dir, base_model=getattr(args, "base_model", None))
     if args.command == "models":
         model.models()
         return
