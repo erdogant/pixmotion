@@ -16,11 +16,10 @@ model.show()
 
 # %% Show every version, its size, and which one is used, then download and use
 from pixmotion import pixmotion
-model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-GGUF', model_dir=model_dir)
+model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-GGUF', quant='Q8_0', model_dir='D:/pixmotion', plain_files=True)
 model.gguf_versions()
 
 # Load or download the model
-model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-GGUF', quant='Q8_0', model_dir='D:/pixmotion')
 model.load()
 
 model.text2image('A red fox in the snow', seed=42)
@@ -30,7 +29,6 @@ model.save('fox.png')
 # %%
 from pixmotion import pixmotion
 
-# Find model on disk
 model = pixmotion(model_dir=model_dir)
 model.find_model('flux2-klein-4b')
 
@@ -64,7 +62,11 @@ model.save('fox.png')
 
 # %% Use a GGUF file: a compressed model that needs less memory. All methods work as usual.
 # This one is 2.6 GB, plus 8 GB for the text encoder and the other parts if they are not on disk yet.
-model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', model_dir=model_dir)
+from pixmotion import pixmotion
+
+model_dir = r'D:/pixmotion'
+model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', quant='Q8_0', model_dir=model_dir, plain_files=True)
+model.gguf_versions()
 model.text2image('A red fox in the snow', seed=42)
 model.show()
 
