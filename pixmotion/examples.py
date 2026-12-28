@@ -16,29 +16,34 @@ from pixmotion import pixmotion
 
 model = pixmotion(model='flux2-klein-4b', model_dir=model_dir)
 model.find_model()
+model.remove_leftovers()
 
-model = pixmotion(model='Qwen/Qwen-Image-2.1-Turbo', model_dir=model_dir)
-# The folder if the model is already there, or None
-model.find_model()
 # Download what is missing into model_dir, and load the model. After an interruption, run it again to resume.
+model = pixmotion(model='Qwen/Qwen-Image-2.1-Turbo', model_dir=model_dir)
+model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF', model_dir=model_dir)
+model.find_model()
 model.load()
+model.remove_leftovers()
 
 # %% Download any other model in diffusers format with its Hugging Face id (this one is 33 GB)
 # model.load('Tongyi-MAI/Z-Image-Turbo')
 
 # %% Only download, without loading the model (this also works without a GPU)
 from huggingface_hub import snapshot_download
+model_dir = r'D:/pixmotion'
 snapshot_download('Qwen/Qwen-Image-2.1', cache_dir=model_dir)
+snapshot_download('AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF', cache_dir=model_dir)
 
 # %% Text to image
 from pixmotion import pixmotion
 model = pixmotion(model='flux2-klein-4b', video_model='wan2.2-5b', model_dir=model_dir)
-fox = model.text2image('A red fox in the snow', seed=42)[0]
+fox = model.text2image('A fox in the snow', seed=42)[0]
 model.show()
-fox.save('d:/temp/fox.png')
+fox.save('d:/temp/fox_snow.png')
 
 # %% Text and image to image
-night = model.text_image2image('Make it night time', fox)[0]
+night = model.text_image2image('Make it night time with bright eyes of the fox', fox)[0]
+model.show()
 night.save('d:/temp/fox_night.png')
 
 # %%
@@ -47,7 +52,7 @@ model.show()
 model.save('d:/temp/fox_cartoon.png')
 
 # %% Text to video
-model.text2video('A red fox runs through the snow', seconds=3).save('d:/temp/fox.mp4')
+model.text2video('The fox runs through the snow', seconds=3).save('d:/temp/fox.mp4')
 
 # %% Text and image to video
 model.text_image2video('The fox makes a jump to catch a rabbit in the snow', fox, seconds=10).save('d:/temp/fox_moves.mp4')
