@@ -410,6 +410,7 @@ class TestOrganize(unittest.TestCase):
         with mock.patch('os.link', side_effect=OSError), mock.patch('shutil.copyfile', side_effect=OSError('No space')):
             self.model.organize(apply=True)
         self.assertEqual(self.model.find_model(REPO), cached / 'snapshots' / 'abc')
+        self.assertFalse((self.root / 'Tiny-Model').exists())
         # A drive without hard links gets a copy. An unfinished folder is completed, also if it was moved.
         moved = make_model(self.root / 'mine' / 'Tiny-Model', weights=())
         with mock.patch('os.link', side_effect=OSError):

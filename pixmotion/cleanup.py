@@ -81,7 +81,7 @@ def _plan_model(folder, model_dir, folders, normal):
     if any(parts.values()):
         version, files = min((item for item in versions if parts[item[0]]),
                              key=lambda item: len(utils._missing_parts(item[0], parts[item[0]])))
-        copies = [path for path in utils._folders_of(repo, folders) if not path.name.startswith("models--")]
+        copies = [path for path in utils._folders_of(repo, folders) if not path.name.startswith("models--") and _files(path)]
         target = copies[0] if copies else model_dir / repo.split("/")[-1]
         pairs = []
         for path in files:
@@ -234,6 +234,7 @@ def apply_plan(plan):
 def _convert(item):
     """Give every file of a model its normal name. If that fails, the new names are removed again."""
     created = []
+    new_folders = {folder for _, target in item["files"] for folder in target.parents if not folder.exists()}
     try:
         for source, target in item["files"]:
             if not target.is_file():
@@ -246,6 +247,9 @@ def _convert(item):
     except OSError:
         for path in created:
             path.unlink(missing_ok=True)
+        for folder in sorted(new_folders, reverse=True):  # the deepest ones first
+            if folder.is_dir():
+                folder.rmdir()
         raise
 
 
