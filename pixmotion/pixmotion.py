@@ -76,8 +76,8 @@ class pixmotion():
         --------
         >>> from pixmotion import pixmotion
         >>> model = pixmotion(model='flux2-klein-4b', model_dir='D:/models/pixmotion')
-        >>> fox = model.text2image('A red fox in the snow', seed=42)[0]
-        >>> night = model.text_image2image('Make it night time', fox)[0]
+        >>> fox = model.text2image('A red fox in the snow', seed=42)
+        >>> night = model.text_image2image('Make it night time', fox)
         >>> model.show()
         >>> model.save('fox_night.png')
         >>> model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
@@ -135,7 +135,7 @@ class pixmotion():
 
         Returns
         -------
-        list of PIL images.
+        PIL image, or a list of PIL images if n is more than 1.
 
         """
         model = self._resolve(model or self.model, memory)
@@ -143,9 +143,7 @@ class pixmotion():
         width, height = width // 32 * 32, height // 32 * 32
         options = {"width": width, "height": height, "num_images_per_prompt": n, **options}
         self.results = self._run(pipe, model, prompt, steps, seed, options).images
-        # Return
-        if self.results and len(self.results)>0:
-            return self.results[0]
+        return self.results[0] if len(self.results) == 1 else self.results
 
     def text_image2image(self, prompt, images, resolution=1024, steps=None, seed=None, n=1, model=None, memory=None, **options):
         """Edit or combine images with a text prompt.
@@ -166,7 +164,7 @@ class pixmotion():
 
         Returns
         -------
-        list of PIL images.
+        PIL image, or a list of PIL images if n is more than 1.
 
         """
         if isinstance(images, (str, Path, Image.Image)):
@@ -190,10 +188,7 @@ class pixmotion():
             size = {k: v for k, v in (("width", width), ("height", height)) if k in accepted}
             options = {"image": images, **size, **options}
         self.results = self._run(pipe, model, prompt, steps, seed, {"num_images_per_prompt": n, **options}).images
-
-        # Return
-        if self.results and len(self.results)>0:
-            return self.results[0]
+        return self.results[0] if len(self.results) == 1 else self.results
 
     def text2video(self, prompt, width=None, height=None, seconds=5, steps=None, seed=None, model=None, memory=None, **options):
         """Create a short video from a text prompt.
@@ -1116,12 +1111,12 @@ def main(argv=None):
     if args.turbo and not args.model:
         options["model"] = utils.MODEL_TURBO
     if args.command == "text2image":
-        images = model.text2image(args.prompt, args.width, args.height, **options)
+        model.text2image(args.prompt, args.width, args.height, **options)
     else:
         if args.strength is not None:
             options["strength"] = args.strength
-        images = model.text_image2image(args.prompt, args.image, args.resolution, **options)
-    utils.save_images(images, args.output)
+        model.text_image2image(args.prompt, args.image, args.resolution, **options)
+    utils.save_images(model.results, args.output)
 
 
 if __name__ == "__main__":

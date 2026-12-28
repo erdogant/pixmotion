@@ -757,13 +757,19 @@ class TestMethods(unittest.TestCase):
         images = self.model.text2image('fox', width=100, height=70, n=2, seed=1)
         self.assertEqual([image.size for image in images], [(96, 64)] * 2)
         self.assertEqual(self.pipe.call['steps'], 30)
+        # One image is returned as it is, not in a list.
+        image = self.model.text2image('fox', width=100, height=70)
+        self.assertEqual(image.size, (96, 64))
+        self.assertEqual(self.model.results, [image])
         with self.assertRaises(ValueError):
             self.model.text2image('fox', not_an_option=1)
 
     def test_text_image2image(self):
-        images = self.model.text_image2image('night', Image.new('RGB', (300, 200)), resolution=512, strength=0.4)
-        self.assertEqual(images[0].size, (640, 416))
+        photo = Image.new('RGB', (300, 200))
+        image = self.model.text_image2image('night', photo, resolution=512, strength=0.4)
+        self.assertEqual(image.size, (640, 416))
         self.assertEqual(self.pipe.call['strength'], 0.4)
+        self.assertEqual(len(self.model.text_image2image('night', photo, n=2)), 2)
         with self.assertRaises(ValueError):
             self.model.text_image2image('night', [])
 
@@ -839,10 +845,12 @@ class TestPackage(unittest.TestCase):
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as folder:
             image = Image.new('RGB', (32, 32))
-            with mock.patch.object(pixmotion, 'text2image', return_value=[image]) as text2image:
+            with mock.patch.object(pixmotion, 'load', return_value=FakePipe()) as load:
                 main(['text2image', 'fox', '--turbo', '--seed', '3', '-o', f'{folder}/fox.png'])
-            self.assertEqual(text2image.call_args.kwargs['model'], utils.MODEL_TURBO)
-            self.assertTrue(Path(folder, 'fox.png').exists())
+                self.assertEqual(load.call_args.args[0], utils.MODEL_TURBO)
+                main(['text2image', 'fox', '--model', 'sdxl', '-n', '2', '-o', f'{folder}/two.png'])
+                main(['text_image2image', 'night', '--model', 'sdxl', '-i', f'{folder}/fox.png', '-o', f'{folder}/night.png'])
+            self.assertEqual({path.name for path in Path(folder).iterdir()}, {'fox.png', 'two_1.png', 'two_2.png', 'night.png'})
             image.info.update(style='comic', seed=3)
             with mock.patch.object(pixmotion, 'cartoonize', return_value=[image]):
                 main(['cartoonize', '-i', 'photo.png', '--output-folder', f'{folder}/out'])

@@ -30,7 +30,7 @@ when one is too large or too small for your GPU. It also picks a memory mode tha
 from pixmotion import pixmotion
 
 model = pixmotion(model='flux2-klein-4b')
-fox = model.text2image('A red fox in the snow', seed=42)[0]
+fox = model.text2image('A red fox in the snow', seed=42)
 fox.save('fox.png')
 
 model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
@@ -119,7 +119,7 @@ model = pixmotion(model='flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/models')
 # From Hugging Face: org/repo/file. It is downloaded if it isn't in model_dir yet
 model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', model_dir='D:/models')
 
-model.text2image('A red fox in the snow', seed=42)[0].save('fox.png')
+model.text2image('A red fox in the snow', seed=42).save('fox.png')
 ```
 
 `model.models()` lists the GGUF files that it finds and can use.
@@ -166,11 +166,13 @@ You don't need to download a model twice. If ComfyUI already has the files of `s
 ##### Create and edit images
 
 ```python
-fox = model.text2image('A red fox in the snow', seed=42)[0]
-night = model.text_image2image('Make it night time', fox)[0]
+fox = model.text2image('A red fox in the snow', seed=42)
+night = model.text_image2image('Make it night time', fox)
 model.show()
 model.save('night.png')
 ```
+
+With `n=4` you get four images, as a list.
 
 `model.save()` saves the last result of any method, images or video. Several images each get their own file.
 

@@ -12,6 +12,7 @@ Added
 
 * Empty Python project directory structure
 * Class ``pixmotion`` with ``text2image``, ``text_image2image``, ``text2video``, ``text_image2video`` and ``cartoonize``
+* ``text2image`` and ``text_image2image`` return one image, or a list if ``n`` is more than 1
 * ``model_dir``: search a directory recursively for models before downloading
 * ``find_model``: check whether a model is already on disk
 * ``incomplete_models``: show incomplete models and leftover files that can be deleted

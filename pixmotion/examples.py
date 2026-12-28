@@ -9,7 +9,7 @@ model.find_model()   # shows which file it uses
 genImage = model.text2image('A woman in the snow', seed=42)
 model.show()
 
-night = model.text_image2image('Make it night time with bright eyes', genImage)[0]
+night = model.text_image2image('Make it night time with bright eyes', genImage)
 model.show()
 # night.save('d:/temp/fox_night.png')
 
@@ -102,7 +102,7 @@ model.show()
 fox.save('d:/temp/fox_snow.png')
 
 # %% Text and image to image
-night = model.text_image2image('Make it night time with bright eyes', fox)[0]
+night = model.text_image2image('Make it night time with bright eyes', fox)
 model.show()
 night.save('d:/temp/fox_night.png')
 
