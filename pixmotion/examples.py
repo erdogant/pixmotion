@@ -1,6 +1,12 @@
 model_dir = r'D:/pixmotion'
 # model_dir = r'D:/Comfy-Desktop\ComfyUI-Shared\models'
 
+from pixmotion import pixmotion
+
+model = pixmotion(model_dir='D:/pixmotion')
+model.organize()
+model.organize(apply=True)
+
 # %%
 from pixmotion import pixmotion
 
@@ -16,7 +22,7 @@ model.show()
 
 # %% Show every version, its size, and which one is used, then download and use
 from pixmotion import pixmotion
-model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-GGUF', quant='Q8_0', model_dir='D:/pixmotion', plain_files=True)
+model = pixmotion(model='AtomicChat/Qwen-Image-2.1-Turbo-GGUF', quant='Q8_0', model_dir='D:/pixmotion')
 model.gguf_versions()
 
 # Load or download the model
@@ -65,7 +71,7 @@ model.save('fox.png')
 from pixmotion import pixmotion
 
 model_dir = r'D:/pixmotion'
-model = pixmotion(model='unsloth/FLUX.2-klein-4B-GGUF/flux-2-klein-4b-Q4_K_M.gguf', quant='Q8_0', model_dir=model_dir, plain_files=True)
+model = pixmotion(model='unsloth/FLUX.2-klein-9B-GGUF', quant='Q8_0', model_dir=model_dir)
 model.gguf_versions()
 model.text2image('A red fox in the snow', seed=42)
 model.show()
