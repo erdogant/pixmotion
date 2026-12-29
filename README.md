@@ -56,6 +56,7 @@ model.text_image2video('The fox turns its head', fox, seconds=3).save('fox.mp4')
 | `remove_leftovers` | Remove the leftover download files of a complete model. |
 | `organize` | Turn older downloads into normal files, so that every model is stored once. |
 | `show` | Show the last images, or frames of the last video. |
+| `login` | Log in to Hugging Face, for models that need it. |
 | `unload` | Free the GPU memory. |
 
 ---
@@ -213,6 +214,7 @@ Use one `pixmotion` object, because each object holds its own model in memory. `
 ### Command line
 
 ```bash
+pixmotion login
 pixmotion models --model-dir D:/models
 pixmotion find flux2-klein-4b --model-dir D:/models
 pixmotion versions unsloth/FLUX.2-klein-4B-GGUF --model-dir D:/models
@@ -247,7 +249,18 @@ Add `--help` after a command to see its options.
 You can also pass the Hugging Face id of another model, if it is in diffusers format and its type is supported.
 To add a name of your own, add an entry to `MODELS` at the top of `pixmotion/utils.py`.
 
-For a model that needs a login, accept its terms on its Hugging Face page and run `hf auth login`.
+##### Models that need a login
+
+Accept the terms of the model on its Hugging Face page, such as [FLUX.2-klein-9B](https://huggingface.co/black-forest-labs/FLUX.2-klein-9B),
+and log in once with the same account:
+
+```python
+model = pixmotion(model='flux2-klein-9b')
+model.login()   # shows a link and a code to log in with your browser
+```
+
+On the command line, use `pixmotion login`. With an [access token](https://huggingface.co/settings/tokens), use `model.login(token='hf_...')`
+or set the environment variable `HF_TOKEN`. GGUF files of these models need the login too, for their other parts.
 
 ---
 

@@ -348,10 +348,9 @@ class pixmotion():
             cache = {k: v for k, v in load_options.items() if k == "cache_dir"}
             config = DiffusionPipeline.load_config(source, **cache)
         except OSError as error:
-            raise RuntimeError(
-                f"Could not read {repo} as a diffusers model. If it needs a login, accept its terms on "
-                f"https://huggingface.co/{repo} and run: hf auth login\n{error}"
-            ) from error
+            raise RuntimeError(utils.access_help(repo, error) or (
+                f"Could not read {repo} as a diffusers model. If it is private, log in first with login().\n{error}"
+            )) from error
         if gguf and ("transformer" not in config or config.get("transformer_2", (None,))[0]):
             raise ValueError(f"GGUF files don't work with {repo}, because it doesn't have exactly one transformer.")
         absent = [part for part in files if not config.get(part, (None,))[0]]
@@ -438,6 +437,33 @@ class pixmotion():
         self.pipe, self._key = pipe, key
         self._report_leftovers(preset.get("base", model))
         return pipe
+
+    def login(self, token=None, force=False):
+        """Log in to Hugging Face, for models that need it, such as 'flux2-klein-9b' and 'flux2-dev'.
+
+        You do this once: the login is saved on this computer, and other programs that use Hugging Face share it.
+        Such a model also has terms, which you accept on its Hugging Face page with the same account.
+
+        Parameters
+        ----------
+        token : str
+            An access token from https://huggingface.co/settings/tokens. None shows a link and a code to log in with your
+            browser. Don't save a token in a script or notebook that you share.
+        force : bool
+            True logs in again if you are logged in already, such as with another account.
+
+        Returns
+        -------
+        Name of the Hugging Face account.
+
+        Examples
+        --------
+        >>> model = pixmotion(model='flux2-klein-9b')
+        >>> model.login()
+        >>> model.text2image('A red fox in the snow')
+
+        """
+        return utils.login(token, force)
 
     def unload(self):
         """Free the memory of the loaded model."""
@@ -1129,6 +1155,8 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(prog="pixmotion", description="Create and edit images, and make short videos")
     commands = parser.add_subparsers(dest="command", required=True)
+    login = commands.add_parser("login", help="log in to Hugging Face, for models that need it")
+    login.add_argument("--force", action="store_true", help="log in again, such as with another account")
     commands.add_parser("models", parents=[folder], help="list the models and what fits on this GPU")
     find = commands.add_parser("find", parents=[folder], help="check whether a model is already on disk")
     find.add_argument("model", help="a name from 'models', a Hugging Face id, or a GGUF or .safetensors file")
@@ -1164,6 +1192,9 @@ def main(argv=None):
     toon.add_argument("--output-folder", default="output")
     args = parser.parse_args(argv)
 
+    if args.command == "login":
+        utils.login(force=args.force)
+        return
     if args.plain_files and not args.model_dir:
         parser.error("--plain-files needs --model-dir")
     model = pixmotion(model_dir=args.model_dir, base_model=getattr(args, "base_model", None), quant=getattr(args, "quant", "auto"),
