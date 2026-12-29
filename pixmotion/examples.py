@@ -86,6 +86,12 @@ model = pixmotion(model='sd_xl_base_1.0.safetensors', model_dir=None)
 model.text2image('A red fox in the snow', seed=42)
 model.show()
 
+# %% A model that needs a login. First accept its terms on https://huggingface.co/black-forest-labs/FLUX.2-klein-9B
+model = pixmotion(model='unsloth/FLUX.2-klein-9B-GGUF', quant='Q8_0', model_dir=model_dir)
+model.login()   # only needed once
+model.text2image('A red fox in the snow', seed=42)
+model.show()
+
 # %% Older downloads in model_dir: turn the models--... and blobs folders into normal files, without downloading them again
 model = pixmotion(model_dir=model_dir)
 model.organize()             # shows what it would do, and changes nothing

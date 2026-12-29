@@ -647,6 +647,54 @@ def download_file(model, model_dir, plain_files=False):
     return target
 
 
+# %% Hugging Face login
+
+def login(token=None, force=False):
+    """Log in to Hugging Face and return the name of the account. See pixmotion.login."""
+    import huggingface_hub
+    from huggingface_hub.errors import HfHubHTTPError
+
+    if token is None and not force and huggingface_hub.get_token():
+        try:
+            name = huggingface_hub.whoami()["name"]
+        except HfHubHTTPError as error:
+            if error.response.status_code != 401:
+                raise
+            logger.warning("The saved Hugging Face login is not valid anymore, so log in again.")
+        else:
+            logger.info(f"Already logged in to Hugging Face as {name}. Use force=True (--force) for another account.")
+            return name
+    if token is None:
+        huggingface_hub.login(skip_if_logged_in=False)
+    else:
+        huggingface_hub.login(token=token)
+    if os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN"):
+        logger.warning("The environment variable HF_TOKEN or HUGGING_FACE_HUB_TOKEN is set, and is used instead of this login. Remove it to use this login.")
+    name = huggingface_hub.whoami()["name"]
+    logger.info(f"Logged in to Hugging Face as {name}.")
+    return name
+
+
+def access_help(repo, error):
+    """What to do if a model needs a login or accepted terms, or None if the error has another reason."""
+    from huggingface_hub.errors import GatedRepoError
+
+    while error is not None and not isinstance(error, GatedRepoError):
+        error = error.__cause__ or error.__context__  # diffusers raises its own error
+    if error is None:
+        return None
+    page = f"https://huggingface.co/{repo}"
+    if error.response.status_code == 401:
+        return (f"{repo} needs a Hugging Face login.\n"
+                f"1. Accept its terms on {page}\n"
+                "2. Log in with the same account: model.login(), or 'pixmotion login' on the command line\n"
+                "Then try again.")
+    return (f"You are logged in to Hugging Face, but this account has no access to {repo}.\n"
+            f"Accept its terms on {page} with the same account, and try again. If you did that already, your access token may not "
+            "allow it: turn on access to public gated repos in https://huggingface.co/settings/tokens\n"
+            "To use another account: model.login(force=True), or 'pixmotion login --force' on the command line.")
+
+
 # %% GGUF files
 # A GGUF file holds a compressed transformer, the part that draws the image. The other parts, such as the text encoder,
 # come from the model it was made from: the base model.

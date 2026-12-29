@@ -875,6 +875,55 @@ class TestSafetensors(unittest.TestCase):
                 utils.load_part(utils.read_weights(path, torch.float32), name, self.root / name, torch.float32)
 
 
+class TestLogin(unittest.TestCase):
+
+    def setUp(self):
+        env = {k: v for k, v in os.environ.items() if k not in ('HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN')}
+        self.enterContext(mock.patch.dict(os.environ, env, clear=True))
+        self.get_token = self.enterContext(mock.patch('huggingface_hub.get_token', return_value=None))
+        self.whoami = self.enterContext(mock.patch('huggingface_hub.whoami', return_value={'name': 'fox'}))
+        # autospec, so that an argument that huggingface_hub doesn't have fails
+        self.hub_login = self.enterContext(mock.patch('huggingface_hub.login', autospec=True))
+
+    @staticmethod
+    def error(cls, status):
+        return cls('no access', response=mock.Mock(status_code=status, headers={}))
+
+    def test_login(self):
+        self.assertEqual(pixmotion().login(), 'fox')
+        self.hub_login.assert_called_once_with(skip_if_logged_in=False)
+        self.assertEqual(pixmotion().login('hf_x'), 'fox')
+        self.hub_login.assert_called_with(token='hf_x')
+
+    def test_already_logged_in(self):
+        from huggingface_hub.errors import HfHubHTTPError
+
+        self.get_token.return_value = 'hf_x'
+        self.assertEqual(pixmotion().login(), 'fox')
+        self.hub_login.assert_not_called()
+        main(['login', '--force'])
+        self.hub_login.assert_called_once()
+        self.whoami.side_effect = [self.error(HfHubHTTPError, 401), {'name': 'fox'}]  # expired
+        main(['login'])
+        self.assertEqual(self.hub_login.call_count, 2)
+        self.whoami.side_effect = self.error(HfHubHTTPError, 500)
+        with self.assertRaises(HfHubHTTPError):
+            pixmotion().login()
+        self.assertEqual(self.hub_login.call_count, 2)
+
+    def test_message_if_no_access(self):
+        from huggingface_hub.errors import GatedRepoError
+
+        for status, text in ((401, r'needs a Hugging Face login(.|\n)*model\.login\(\)'), (403, 'account has no access')):
+            wrapped = OSError('from diffusers')
+            wrapped.__cause__ = self.error(GatedRepoError, status)
+            for error in (self.error(GatedRepoError, status), wrapped):
+                with mock.patch.object(utils, 'gpu_gb', return_value=24), mock.patch.object(pixmotion, '_locate', side_effect=error), \
+                        self.assertRaisesRegex(RuntimeError, text):
+                    pixmotion(model=REPO).load()
+        self.assertIsNone(utils.access_help(REPO, OSError('something else')))
+
+
 class TestLoadCheckpoint(unittest.TestCase):
 
     def test_load(self):

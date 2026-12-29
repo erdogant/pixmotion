@@ -27,4 +27,5 @@ Added
 * ``.safetensors`` files of Stable Diffusion XL, FLUX.2, Qwen-Image-2.1 and Wan can be used as ``model``
 * Files that ComfyUI already has are used instead of downloading the same weights again
 * ``save``: save the last images or the last video
+* ``login``: log in to Hugging Face, for models that need it, with a clear message if a login or accepted terms are missing
 * Command line: ``pixmotion text2image ...`` and the other methods
